@@ -3,14 +3,16 @@ import Navbar from './components/Navbar';
 import DocumentList from './components/DocumentList';
 import DocumentDetail from './components/DocumentDetail';
 import CostEstimateDetail from './components/CostEstimateDetail';
-import ImageDrawingDetail from './components/ImageDrawingDetail';
+import ErrorBoundary from './components/ErrorBoundary';
 import { 
   fetchDocumentList, 
   fetchDocumentById, 
   submitDocumentSignature, 
+  updateDocumentData,
+  confirmEDSCareArchived,
   resetMockData 
 } from './services/imedService';
-import { Tablet, CheckCircle, Info, FileText } from 'lucide-react';
+import { Tablet, CheckCircle, Info, FileText, ShieldCheck } from 'lucide-react';
 
 export default function App() {
   const [documents, setDocuments] = useState([]);
@@ -18,13 +20,19 @@ export default function App() {
   const [selectedDoc, setSelectedDoc] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [toastMessage, setToastMessage] = useState(null);
+
+  const showToast = (msg) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3500);
+  };
 
   // Load document list
   const loadDocuments = async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchDocumentList();
+      const data = await fetchDocumentList({ dateFilter: 'ALL' });
       setDocuments(data);
     } catch (err) {
       console.error(err);
@@ -60,43 +68,87 @@ export default function App() {
   // Handle signature submission
   const handleSaveSignature = async (payload) => {
     const res = await submitDocumentSignature(payload);
-    // Update local state with the returned signed document
     setSelectedDoc(res.document);
-    // Also update in list
     setDocuments((prev) =>
       prev.map((item) => (item.id === payload.documentId ? res.document : item))
     );
+    showToast('บันทึกลายเซ็นและเปลี่ยนสถานะเป็น "เซ็นแล้ว (รอเข้า EDSCare)"');
+    return res.document;
+  };
+
+  // Handle document data updates (Note, Deposit, Exclusions, etc.)
+  const handleUpdateDocument = async (documentId, updates) => {
+    const res = await updateDocumentData(documentId, updates);
+    setSelectedDoc(res.document);
+    setDocuments((prev) =>
+      prev.map((item) => (item.id === documentId ? res.document : item))
+    );
+    return res.document;
+  };
+
+  // Handle EDSCare Archive confirmation (Phase 1)
+  const handleConfirmEDSCare = async (documentId, staffName) => {
+    const res = await confirmEDSCareArchived(documentId, staffName);
+    setSelectedDoc(res.document);
+    setDocuments((prev) =>
+      prev.map((item) => (item.id === documentId ? res.document : item))
+    );
+    showToast('ยืนยันนำเข้า EDSCare สำเร็จ! เปลี่ยนสถานะเป็นสีเขียว (EDSCARE_ARCHIVED)');
+    return res.document;
   };
 
   // Reset Mock Data handler
   const handleResetData = () => {
-    // นำ confirm ออกเพื่อป้องกันปัญหาเบราว์เซอร์บล็อก Popup (Prevent this page from creating additional dialogs)
     const freshDocs = resetMockData();
     setDocuments(freshDocs);
     if (selectedDocId) {
       const found = freshDocs.find((d) => d.id === selectedDocId);
       setSelectedDoc(found || null);
     }
-    // เพิ่มการแจ้งเตือนสั้นๆ เพื่อให้รู้ว่ารีเซ็ตแล้ว (ถ้าจำเป็น) หรือปล่อยให้ UI รีเฟรชไปเลย
+    showToast('รีเซ็ตข้อมูล Mock เอกสารกลับสู่ค่าเริ่มต้นเรียบร้อยแล้ว');
   };
 
   return (
     <div className="min-h-screen bg-slate-100 print:bg-white print:min-h-0 print:block flex flex-col font-sans">
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div className="print:hidden fixed top-20 right-6 z-50 bg-emerald-600 text-white px-5 py-3 rounded-2xl shadow-xl flex items-center space-x-2 animate-bounce text-sm font-semibold">
+          <CheckCircle className="w-5 h-5 text-emerald-200" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
       {/* Top Navigation */}
       <Navbar onResetData={handleResetData} />
 
-      {/* Integration Notice Banner for Pi Lek & Mentors */}
-      <div className="print:hidden bg-blue-50 border-b border-blue-200 text-blue-900 px-4 py-2 text-xs">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
+      {/* Phase 1 Pure PDF Pipeline Notice Banner */}
+      <div className="print:hidden bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white px-4 py-2 text-xs shadow-xs">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center space-x-2">
-            <Tablet className="w-4 h-4 text-blue-600 shrink-0" />
-            <span>
-              <strong>iPad Prototype Mode:</strong> ระบบเซ็นเอกสารบน iPad (Mock Service Layer พร้อมต่อ iMed REST API)
+            <span className="bg-rose-500 text-white font-extrabold text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider">
+              Phase 1
+            </span>
+            <span className="font-semibold text-blue-100">
+              Pure PDF Pipeline & EDSCare 3-State Tracking:
+            </span>
+            <span className="text-slate-300 hidden md:inline">
+              iMed Print-to-PDF → Ingestion Service → iPad Apple Pencil e-Sign → Signed PDF → EDSCare Archived
             </span>
           </div>
-          <span className="hidden sm:inline text-blue-600 text-[11px]">
-            Short Workflow: รายการ → เลือก → ตรวจสอบ → เซ็น → ยืนยัน
-          </span>
+          <div className="flex items-center space-x-3 text-[11px] text-blue-200">
+            <span className="flex items-center">
+              <span className="w-2 h-2 rounded-full bg-amber-400 mr-1.5"></span>
+              PENDING
+            </span>
+            <span className="flex items-center">
+              <span className="w-2 h-2 rounded-full bg-blue-400 mr-1.5"></span>
+              SIGNED
+            </span>
+            <span className="flex items-center">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 mr-1.5"></span>
+              EDSCARE_ARCHIVED
+            </span>
+          </div>
         </div>
       </div>
 
@@ -108,33 +160,34 @@ export default function App() {
           </div>
         )}
 
-        {selectedDocId && selectedDoc ? (
-          selectedDoc.documentCategory === 'COST_ESTIMATE' ? (
-            <CostEstimateDetail
-              document={selectedDoc}
-              onBack={handleBackToList}
-              onSaveSignature={handleSaveSignature}
-            />
-          ) : selectedDoc.documentCategory === 'IMAGE_DRAWING' ? (
-            <ImageDrawingDetail
-              document={selectedDoc}
-              onBack={handleBackToList}
-              onSaveSignature={handleSaveSignature}
-            />
+        <ErrorBoundary onReset={handleBackToList}>
+          {selectedDocId && selectedDoc ? (
+            selectedDoc.documentCategory === 'COST_ESTIMATE' ? (
+              <CostEstimateDetail
+                document={selectedDoc}
+                onBack={handleBackToList}
+                onSaveSignature={handleSaveSignature}
+                onUpdateDocument={handleUpdateDocument}
+                onConfirmEDSCare={handleConfirmEDSCare}
+              />
+            ) : (
+              <DocumentDetail
+                document={selectedDoc}
+                onBack={handleBackToList}
+                onSaveSignature={handleSaveSignature}
+                onUpdateDocument={handleUpdateDocument}
+                onConfirmEDSCare={handleConfirmEDSCare}
+              />
+            )
           ) : (
-            <DocumentDetail
-              document={selectedDoc}
-              onBack={handleBackToList}
-              onSaveSignature={handleSaveSignature}
+            <DocumentList
+              documents={documents}
+              onSelectDocument={handleSelectDocument}
+              onConfirmEDSCare={handleConfirmEDSCare}
+              loading={loading}
             />
-          )
-        ) : (
-          <DocumentList
-            documents={documents}
-            onSelectDocument={handleSelectDocument}
-            loading={loading}
-          />
-        )}
+          )}
+        </ErrorBoundary>
       </main>
 
       {/* Footer */}
@@ -142,7 +195,7 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4">
           <p>© 2026 โรงพยาบาลกรุงเทพสิริโรจน์ (Bangkok Hospital Siriroj)</p>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            iMed e-Signature Tablet Station • Ready for iMed API Integration by Pi Lek
+            iMed e-Signature Tablet Station • Pure PDF Pipeline & EDSCare Ready (Phase 1)
           </p>
         </div>
       </footer>

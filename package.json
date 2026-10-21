@@ -5,12 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host",
+    "backend": "python python-service/ingestion_service.py --serve",
+    "dev:all": "vite --host",
     "build": "vite build",
     "preview": "vite preview"
   },
   "dependencies": {
     "file-saver": "^2.0.5",
     "html-to-image": "^1.11.13",
+    "jspdf": "^4.2.1",
     "lucide-react": "^0.344.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",

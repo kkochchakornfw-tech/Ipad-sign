@@ -3,37 +3,77 @@ import {
   ArrowLeft, 
   PenTool, 
   CheckCircle2, 
+  Clock,
   Printer, 
-  QrCode,
-  UserCircle2,
-  Check,
-  Square,
-  CheckSquare,
-  AlertCircle,
-  Download,
-  Edit3,
-  Eraser
+  QrCode, 
+  UserCircle2, 
+  Check, 
+  Square, 
+  CheckSquare, 
+  AlertCircle, 
+  Download, 
+  Save, 
+  FileText, 
+  ShieldCheck,
+  Send,
+  Loader2,
+  X,
+  Sparkles
 } from 'lucide-react';
 import { toJpeg } from 'html-to-image';
+import { jsPDF } from 'jspdf';
 import { saveAs } from 'file-saver';
 import SignatureModal from './SignatureModal';
+import SaveExportModal from './SaveExportModal';
 
-export default function CostEstimateDetail({ document, onBack, onSaveSignature }) {
+export default function CostEstimateDetail({ 
+  document, 
+  onBack, 
+  onSaveSignature, 
+  onUpdateDocument,
+  onConfirmEDSCare 
+}) {
   const [signModalRole, setSignModalRole] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
+  const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isSubmittingSave, setIsSubmittingSave] = useState(false);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const [showArchiveModal, setShowArchiveModal] = useState(false);
+  const [staffNameInput, setStaffNameInput] = useState('พว. สุภาพร ชัยเจริญ (เวชระเบียน)');
+  const [isSubmittingArchive, setIsSubmittingArchive] = useState(false);
   const documentRef = useRef(null);
   
   const [note, setNote] = useState(document?.note || '');
-  const [depositAmount, setDepositAmount] = useState(document?.depositAmount || '');
+  const [depositAmount, setDepositAmount] = useState(() => {
+    if (document?.depositAmount) return document.depositAmount;
+    if (document?.totalAmount) {
+      return (document.totalAmount * 0.8).toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+    }
+    return '';
+  });
+  const [struckExclusions, setStruckExclusions] = useState(document?.struckExclusions || []);
   
-  // Strikethrough state for exclusions
-  const [struckExclusions, setStruckExclusions] = useState([]);
-  
-  // Freehand Draw Mode State
-  const [isDrawMode, setIsDrawMode] = useState(false);
-  const [isDrawing, setIsDrawing] = useState(false);
-  const canvasRef = useRef(null);
-  const ctxRef = useRef(null);
+  // Local staged signatures (ไม่เซฟลงระบบอัตโนมัติ จนกว่าจะกด Save)
+  const [signatures, setSignatures] = useState(
+    document?.signatures || (document?.signature ? { PATIENT: document.signature } : {})
+  );
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+
+  // Sync state if external document prop updates (and no unsaved edits)
+  useEffect(() => {
+    if (document && !hasUnsavedChanges) {
+      setNote(document.note || '');
+      setDepositAmount(document.depositAmount || '');
+      setStruckExclusions(document.struckExclusions || []);
+      setSignatures(document.signatures || (document.signature ? { PATIENT: document.signature } : {}));
+      setAgree1(document.agree1 || document.status === 'SIGNED');
+      setAgree2(document.agree2 || document.status === 'SIGNED');
+    }
+  }, [document]);
   
   // Auto-format deposit amount with commas and decimals on blur
   const handleDepositBlur = () => {
@@ -46,83 +86,9 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
     }
   };
 
-  // --- Canvas Drawing Logic ---
-  const initCanvas = () => {
-    if (canvasRef.current && documentRef.current) {
-      const canvas = canvasRef.current;
-      const rect = documentRef.current.getBoundingClientRect();
-      
-      // We only set width/height if it hasn't been set yet to avoid clearing existing drawings on re-renders
-      if (canvas.width !== rect.width || canvas.height !== rect.height) {
-        // Save existing image data before resizing if needed, but for simplicity we assume 
-        // size doesn't change after load for this fixed A4 form.
-        canvas.width = rect.width;
-        canvas.height = rect.height;
-      }
-      
-      const ctx = canvas.getContext('2d');
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = '#2563eb'; // Blue pen
-      ctxRef.current = ctx;
-    }
-  };
-
-  useEffect(() => {
-    if (isDrawMode) {
-      // Small timeout to ensure DOM is fully rendered/expanded
-      setTimeout(initCanvas, 100);
-    }
-  }, [isDrawMode]);
-
-  const getCoordinates = (e) => {
-    if (!canvasRef.current) return { offsetX: 0, offsetY: 0 };
-    const rect = canvasRef.current.getBoundingClientRect();
-    if (e.touches && e.touches.length > 0) {
-      return {
-        offsetX: e.touches[0].clientX - rect.left,
-        offsetY: e.touches[0].clientY - rect.top
-      };
-    }
-    return {
-      offsetX: e.nativeEvent.offsetX,
-      offsetY: e.nativeEvent.offsetY
-    };
-  };
-
-  const startDrawing = (e) => {
-    if (!ctxRef.current) return;
-    const { offsetX, offsetY } = getCoordinates(e);
-    ctxRef.current.beginPath();
-    ctxRef.current.moveTo(offsetX, offsetY);
-    setIsDrawing(true);
-  };
-
-  const draw = (e) => {
-    if (!isDrawing || !ctxRef.current) return;
-    e.preventDefault(); // Prevent scrolling on touch devices while drawing
-    const { offsetX, offsetY } = getCoordinates(e);
-    ctxRef.current.lineTo(offsetX, offsetY);
-    ctxRef.current.stroke();
-  };
-
-  const stopDrawing = () => {
-    if (!ctxRef.current) return;
-    ctxRef.current.closePath();
-    setIsDrawing(false);
-  };
-
-  const clearCanvas = () => {
-    if (canvasRef.current && ctxRef.current) {
-      ctxRef.current.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
-    }
-  };
-  // ----------------------------
-
   // Agreement Checkboxes
-  const [agree1, setAgree1] = useState(false);
-  const [agree2, setAgree2] = useState(false);
+  const [agree1, setAgree1] = useState(document?.agree1 || document?.status === 'SIGNED');
+  const [agree2, setAgree2] = useState(document?.agree2 || document?.status === 'SIGNED');
   const [showErrorHighlight, setShowErrorHighlight] = useState(false);
   const [errorToast, setErrorToast] = useState(null);
 
@@ -135,96 +101,242 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
 
   if (!document) return null;
 
-  const isPending = document.status === 'PENDING';
+  const isPending = document.status === 'PENDING' && !hasUnsavedChanges;
   const canSign = agree1 && agree2;
 
-  const handleConfirmSignature = async (payload) => {
-    await onSaveSignature({ ...payload, role: signModalRole });
+  // แนบลายมือชื่อชั่วคราวลงในเอกสาร (Stage signature locally) ไม่เซฟออโต้!
+  const handleConfirmSignature = (payload) => {
+    const now = new Date();
+    const thaiFormattedDate = now.toLocaleDateString('th-TH', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+
+    const signatureRecord = {
+      signerName: payload.signerName || 'ผู้มีอำนาจลงนาม',
+      relationship: payload.relationship || 'ผู้ลงนาม',
+      signatureDataUrl: payload.signatureDataUrl,
+      signedAt: thaiFormattedDate,
+      isoTimestamp: now.toISOString(),
+      witnessName: payload.witnessName || 'พยาบาลวิชาชีพผู้ประสานงาน',
+      deviceInfo: navigator.userAgent.includes('iPad') || navigator.maxTouchPoints > 1 
+        ? 'iPad Tablet (iOS / iPadOS)' 
+        : 'Web Desktop Workstation',
+      verifiedStatus: 'PENDING_SAVE'
+    };
+
+    setSignatures(prev => ({
+      ...prev,
+      [signModalRole]: signatureRecord
+    }));
+    setHasUnsavedChanges(true);
     setSignModalRole(null);
-    setToastMessage('บันทึกลายเซ็นดิจิทัลและอัปเดตสถานะสำเร็จ!');
+    setToastMessage('แนบลายเซ็นลงบนเอกสารเรียบร้อย (กรุณากดปุ่ม "บันทึก" เพื่อบันทึกข้อมูลเข้าสู่ระบบ)');
     setTimeout(() => setToastMessage(null), 4000);
+  };
+
+  // ฟังก์ชันบันทึกข้อมูลและลายเซ็นทั้งหมดเข้าสู่ระบบ iMed เมื่อผู้ใช้กดปุ่ม Save
+  const commitSaveToSystem = async (overrideStatus = null) => {
+    setIsSubmittingSave(true);
+    try {
+      const hasAnySig = signatures && Object.keys(signatures).length > 0;
+      const finalStatus = overrideStatus || (hasAnySig ? 'SIGNED' : document.status);
+
+      if (onUpdateDocument) {
+        await onUpdateDocument(document.id, {
+          note,
+          depositAmount,
+          struckExclusions,
+          agree1,
+          agree2,
+          signatures,
+          signature: signatures.PATIENT || document.signature,
+          status: finalStatus
+        });
+      }
+      setHasUnsavedChanges(false);
+      setToastMessage('บันทึกข้อมูลเอกสารและลายเซ็นลงระบบเรียบร้อยแล้ว!');
+      setTimeout(() => setToastMessage(null), 4000);
+      return true;
+    } catch (err) {
+      console.error(err);
+      setErrorToast('เกิดข้อผิดพลาดในการบันทึกข้อมูลลงระบบ');
+      setTimeout(() => setErrorToast(null), 4000);
+      return false;
+    } finally {
+      setIsSubmittingSave(false);
+    }
   };
 
   const handlePrint = () => {
     window.print();
   };
 
-  const handleSaveJpeg = async () => {
-    if (!documentRef.current) return;
-    try {
-      const node = documentRef.current;
-      node.classList.add('export-mode'); // เปิดโหมด Export เพื่อซ่อน UI กวนใจต่างๆ
+  // ฟังก์ชันคำนวณ 80% อัตโนมัติจากยอดประเมิน
+  const handleRecalculate80Percent = () => {
+    if (document?.totalAmount) {
+      const val = (document.totalAmount * 0.8).toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+      setDepositAmount(val);
+      setHasUnsavedChanges(true);
+      setToastMessage(`คำนวณยอดมัดจำ 80% อัตโนมัติ: ฿${val}`);
+      setTimeout(() => setToastMessage(null), 3000);
+    }
+  };
 
-      // ลบ placeholder ออกชั่วคราวก่อนถ่ายรูป (แก้ปัญหา html-to-image ดึง placeholder ไปด้วย)
+  // ฟังก์ชันยืนยันนำเข้า EDSCare
+  const handleConfirmArchive = async () => {
+    if (!onConfirmEDSCare) return;
+    setIsSubmittingArchive(true);
+    try {
+      await onConfirmEDSCare(document.id, staffNameInput);
+      setShowArchiveModal(false);
+      setToastMessage('ยืนยันนำเข้า EDSCare เรียบร้อยแล้ว!');
+      setTimeout(() => setToastMessage(null), 3500);
+    } catch (err) {
+      alert('เกิดข้อผิดพลาดในการบันทึก EDSCare: ' + err.message);
+    } finally {
+      setIsSubmittingArchive(false);
+    }
+  };
+
+  // ฟังก์ชันปุ่มบันทึกข้อมูล (Quick Save)
+  const handleSaveFormData = async () => {
+    await commitSaveToSystem();
+  };
+
+  // ฟังก์ชันย้อนกลับพร้อมตรวจสอบข้อมูลที่ยังไม่ได้เซฟ
+  const handleBack = () => {
+    if (hasUnsavedChanges) {
+      setShowExitConfirm(true);
+    } else {
+      onBack();
+    }
+  };
+
+  // ฟังก์ชัน Export และดาวน์โหลดเอกสาร (Pure PDF Standard Only - Phase 1)
+  const handleExportDocument = async (format = 'PDF', saveFormData = true) => {
+    if (!documentRef.current) return;
+    setIsExporting(true);
+    try {
+      if (saveFormData) {
+        await commitSaveToSystem('SIGNED');
+      }
+      const node = documentRef.current;
+      node.classList.add('export-mode'); // เปิดโหมด Export เพื่อซ่อน UI นำทาง
+
+      // ลบ placeholder ออกชั่วคราวก่อนถ่ายรูป
       const inputs = node.querySelectorAll('input');
       const originalPlaceholders = [];
       inputs.forEach(input => {
         originalPlaceholders.push(input.placeholder);
-        input.placeholder = ''; // ล้างข้อความ
+        input.placeholder = '';
       });
-
-      // จัดเก็บ original placeholders ไว้ใช้ตอนคืนค่า
       documentRef.current._originalPlaceholders = originalPlaceholders;
 
-      // ตั้งค่าเพื่อให้ได้ภาพ A4 แบบเต็มๆ ไม่แหว่ง และไม่มีขอบมน/เงา
+      // ตั้งค่าเพื่อให้ได้ภาพ A4 คมชัดระดับ Retina ไร้การแตก
       const exportOptions = {
-        quality: 1.0,
-        backgroundColor: 'white',
+        quality: 0.98,
+        backgroundColor: '#ffffff',
         pixelRatio: 2,
         width: node.offsetWidth,
         height: node.offsetHeight,
         filter: (domNode) => {
-          // ซ่อนปุ่มหรือข้อความแนะนำไม่ให้ติดไปกับรูปภาพ
           if (domNode.id === 'strikethrough-hint') return false;
+          if (domNode.classList && domNode.classList.contains('export-hide')) return false;
           return true;
         },
         style: {
-          margin: '0', // แก้ปัญหาภาพเบี้ยว/แหว่งจาก mx-auto
-          borderRadius: '0', // เอาขอบมนออกให้เหมือนกระดาษจริง
-          boxShadow: 'none', // เอาเงาออก
+          margin: '0',
+          borderRadius: '0',
+          boxShadow: 'none',
           border: 'none',
           transform: 'none'
         }
       };
 
-      // ใช้ timeout สั้นๆ เพื่อให้เบราว์เซอร์ปรับ UI (ซ่อน placeholder ฯลฯ) ให้เสร็จก่อนเรนเดอร์ภาพ
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await new Promise(resolve => setTimeout(resolve, 60));
+
+      const dataUrl = await toJpeg(node, exportOptions);
+
+      // สร้างไฟล์ Pure PDF A4
+      const pdf = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4',
+        compress: true
+      });
+
+      const pdfWidth = 210;
+      const pdfHeight = 297;
+      const nodeWidth = node.offsetWidth;
+      const nodeHeight = node.offsetHeight;
+      const renderedHeight = (nodeHeight * pdfWidth) / nodeWidth;
+
+      if (renderedHeight <= pdfHeight * 1.1) {
+        pdf.addImage(dataUrl, 'JPEG', 0, 0, pdfWidth, Math.min(renderedHeight, pdfHeight), undefined, 'FAST');
+      } else {
+        pdf.addImage(dataUrl, 'JPEG', 0, 0, pdfWidth, renderedHeight, undefined, 'FAST');
+      }
+
+      const pdfBlob = pdf.output('blob');
+      const filename = `cost-estimate-${document.hn}.pdf`;
 
       if (window.showSaveFilePicker) {
-        const handle = await window.showSaveFilePicker({
-          suggestedName: `cost-estimate-${document.hn}.jpg`,
-          types: [{
-            description: 'JPEG Image',
-            accept: { 'image/jpeg': ['.jpg', '.jpeg'] }
-          }]
-        });
-        
-        const dataUrl = await toJpeg(node, exportOptions);
-        const response = await fetch(dataUrl);
-        const blob = await response.blob();
-        
-        const writable = await handle.createWritable();
-        await writable.write(blob);
-        await writable.close();
+        try {
+          const handle = await window.showSaveFilePicker({
+            suggestedName: filename,
+            types: [{
+              description: 'Pure PDF Document (A4)',
+              accept: { 'application/pdf': ['.pdf'] }
+            }]
+          });
+          const writable = await handle.createWritable();
+          await writable.write(pdfBlob);
+          await writable.close();
+        } catch (pickerErr) {
+          if (pickerErr.name === 'AbortError') {
+            setIsExporting(false);
+            return;
+          }
+          saveAs(pdfBlob, filename);
+        }
       } else {
-        const dataUrl = await toJpeg(node, exportOptions);
-        const response = await fetch(dataUrl);
-        const blob = await response.blob();
-        saveAs(blob, `cost-estimate-${document.hn}.jpg`);
+        saveAs(pdfBlob, filename);
       }
-      
-      setToastMessage('บันทึกเป็นไฟล์ JPEG สำเร็จ!');
+
+      setToastMessage('บันทึกเอกสารเป็นไฟล์ Pure PDF สำเร็จ!');
+
+      // บันทึกข้อมูลแบบฟอร์มลงระบบด้วย
+      if (saveFormData && onUpdateDocument) {
+        await onUpdateDocument(document.id, {
+          note,
+          depositAmount,
+          struckExclusions,
+          agree1,
+          agree2,
+          status: 'SIGNED'
+        });
+      }
+
+      setIsSaveModalOpen(false);
       setTimeout(() => setToastMessage(null), 4000);
     } catch (err) {
+      console.error(err);
       if (err.name !== 'AbortError') {
-        setErrorToast('เกิดข้อผิดพลาดในการบันทึกรูปภาพ');
+        setErrorToast('เกิดข้อผิดพลาดในการบันทึกเอกสาร PDF');
         setTimeout(() => setErrorToast(null), 4000);
       }
     } finally {
+      setIsExporting(false);
       if (documentRef.current) {
         documentRef.current.classList.remove('export-mode');
-        
-        // คืนค่า placeholder กลับมา
         const inputs = documentRef.current.querySelectorAll('input');
         const originalPlaceholders = documentRef.current._originalPlaceholders || [];
         inputs.forEach((input, index) => {
@@ -236,6 +348,7 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
       }
     }
   };
+
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-16 print:m-0 print:p-0 print:space-y-0">
@@ -257,61 +370,76 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
 
       {/* Top Action Bar */}
       <div className="print:hidden bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={onBack}
-            className="inline-flex items-center px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 font-medium text-sm transition cursor-pointer"
+            onClick={handleBack}
+            className="inline-flex items-center px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 font-medium text-sm transition cursor-pointer shadow-2xs"
           >
-            <ArrowLeft className="w-4 h-4 mr-2" />
+            <ArrowLeft className="w-4 h-4 mr-2 text-slate-500" />
             กลับไปหน้ารายการเอกสาร
           </button>
           
-          {/* Draw Mode Controls */}
-          {isDrawMode && (
-            <button
-              onClick={clearCanvas}
-              className="inline-flex items-center px-4 py-2.5 rounded-xl border border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100 font-medium text-sm transition cursor-pointer"
-            >
-              <Eraser className="w-4 h-4 mr-2" />
-              ล้างภาพวาด
-            </button>
-          )}
+          {/* Primary Save Button - บันทึกข้อมูลและสร้างไฟล์ Vector PDF สู่ Outbox */}
           <button
-            onClick={() => setIsDrawMode(!isDrawMode)}
-            className={`inline-flex items-center px-4 py-2.5 rounded-xl border font-medium text-sm transition cursor-pointer ${
-              isDrawMode 
-                ? 'bg-blue-600 text-white border-blue-700 hover:bg-blue-700' 
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            onClick={() => handleSaveFormData()}
+            disabled={isExporting || isSubmittingSave}
+            className={`inline-flex items-center px-4 py-2.5 rounded-xl font-bold text-sm transition cursor-pointer shadow-md active:scale-95 disabled:opacity-50 ${
+              hasUnsavedChanges
+                ? 'bg-emerald-600 hover:bg-emerald-700 text-white ring-2 ring-emerald-400/50 shadow-emerald-500/30'
+                : 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/20'
             }`}
+            title="บันทึกข้อมูลและสร้างไฟล์ Vector Signed PDF ส่ง Outbox"
           >
-            <Edit3 className="w-4 h-4 mr-2" />
-            {isDrawMode ? 'ปิดโหมดปากกา' : 'เปิดโหมดปากกา'}
+            <Save className="w-4 h-4 mr-2" />
+            {isSubmittingSave ? 'กำลังบันทึก...' : hasUnsavedChanges ? '💾 ยืนยันและบันทึกเอกสาร *' : '💾 บันทึกเอกสาร (Save PDF)'}
           </button>
 
+          <div className="h-6 w-px bg-slate-200 mx-1 hidden sm:block" />
+
+          {/* ปุ่มพิมพ์เอกสาร AirPrint จาก iPad */}
           <button
-            onClick={handleSaveJpeg}
-            className="inline-flex items-center px-4 py-2.5 rounded-xl border border-blue-200 text-blue-700 bg-blue-50 hover:bg-blue-100 font-medium text-sm transition cursor-pointer"
+            onClick={handlePrint}
+            className="inline-flex items-center px-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 font-semibold text-sm transition cursor-pointer shadow-2xs active:scale-95"
+            title="สั่งพิมพ์เอกสารผ่าน AirPrint หรือเครื่องพิมพ์ประจำเคาน์เตอร์"
           >
-            <Download className="w-4 h-4 mr-2" />
-            บันทึกเป็น JPEG
+            <Printer className="w-4 h-4 mr-1.5 text-slate-600" />
+            พิมพ์สำเนา (AirPrint)
           </button>
+
+          {/* EDSCare Action Button when signed */}
+          {document.status === 'SIGNED' && (
+            <button
+              onClick={() => setShowArchiveModal(true)}
+              className="inline-flex items-center px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md shadow-emerald-500/20 active:scale-95 cursor-pointer ml-1"
+              title="คลิกเพื่อยืนยันว่านำ Signed PDF เข้าสู่ EDSCare เรียบร้อยแล้ว"
+            >
+              <Check className="w-4 h-4 mr-1.5" strokeWidth={3} />
+              ยืนยันนำเข้า EDSCare แล้ว
+            </button>
+          )}
         </div>
 
         <div className="flex items-center space-x-2 sm:space-x-3">
-          {isPending ? (
-            <div className="flex items-center gap-3">
-              <span className="inline-flex items-center px-3.5 py-2 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 text-xs font-bold">
-                รอการลงนาม
-              </span>
-            </div>
+          {hasUnsavedChanges ? (
+            <span className="inline-flex items-center px-3.5 py-2 rounded-xl bg-amber-50 text-amber-800 border border-amber-300 text-xs font-bold animate-pulse">
+              <Clock className="w-4 h-4 mr-1.5 text-amber-600" />
+              มีข้อมูลรอการกดบันทึก (Draft)
+            </span>
+          ) : document.status === 'EDSCARE_ARCHIVED' ? (
+            <span className="inline-flex items-center px-3.5 py-2 rounded-xl bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold">
+              <ShieldCheck className="w-4 h-4 mr-1.5 text-emerald-600" />
+              นำเข้า EDSCare แล้ว ({document.archivedAt})
+            </span>
+          ) : document.status === 'SIGNED' ? (
+            <span className="inline-flex items-center px-3.5 py-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold">
+              <CheckCircle2 className="w-4 h-4 mr-1.5 text-blue-600" />
+              เซ็นแล้ว (รอเข้า EDSCare)
+            </span>
           ) : (
-            <div className="flex items-center space-x-2">
-              <span className="inline-flex items-center px-3.5 py-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
-                <CheckCircle2 className="w-4 h-4 mr-1.5 text-emerald-600" />
-                ลงนามเสร็จสมบูรณ์แล้ว
-              </span>
-
-            </div>
+            <span className="inline-flex items-center px-3.5 py-2 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold">
+              <Clock className="w-4 h-4 mr-1.5 text-amber-600" />
+              รอการลงนาม (PENDING)
+            </span>
           )}
         </div>
       </div>
@@ -319,22 +447,8 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
       {/* PDF-like Formal Document Container (A4 Paper Aesthetic) */}
       <div 
         ref={documentRef} 
-        className={`bg-white rounded-xl shadow-md border border-slate-300 mx-auto w-full max-w-[210mm] min-h-[297mm] flex flex-col p-[10mm] sm:p-[15mm] print:shadow-none print:border-none print:mx-auto print:p-[10mm] print:w-full print:max-w-none print:h-auto print:min-h-0 print:max-h-none print:overflow-visible print:box-border relative ${isDrawMode ? 'cursor-crosshair' : ''}`}
+        className="bg-white rounded-xl shadow-md border border-slate-300 mx-auto w-full max-w-[210mm] min-h-[297mm] flex flex-col p-[10mm] sm:p-[15mm] print:shadow-none print:border-none print:mx-auto print:p-[10mm] print:w-full print:max-w-none print:h-auto print:min-h-0 print:max-h-none print:overflow-visible print:box-border relative"
       >
-        
-        {/* Draw Overlay Canvas */}
-        <canvas
-          ref={canvasRef}
-          onMouseDown={isDrawMode ? startDrawing : undefined}
-          onMouseMove={isDrawMode ? draw : undefined}
-          onMouseUp={isDrawMode ? stopDrawing : undefined}
-          onMouseLeave={isDrawMode ? stopDrawing : undefined}
-          onTouchStart={isDrawMode ? startDrawing : undefined}
-          onTouchMove={isDrawMode ? draw : undefined}
-          onTouchEnd={isDrawMode ? stopDrawing : undefined}
-          className={`absolute top-0 left-0 w-full h-full z-10 rounded-xl print:rounded-none ${isDrawMode ? 'pointer-events-auto' : 'pointer-events-none'}`}
-        />
-        
         {/* Content Wrapper */}
         <div className="relative z-0">
           {/* Row 1: Header Logos & Patient Info */}
@@ -456,19 +570,19 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
             </tr>
           </thead>
           <tbody>
-            {document.costItems.map((item, index) => (
+            {(document.costItems || []).map((item, index) => (
               <tr key={index}>
                 <td className="border border-black p-1.5">{item.simCode}</td>
                 <td className="border border-black p-1.5">{item.description}</td>
                 <td className="border border-black p-1.5 text-right">
-                  {item.amount.toLocaleString(undefined, { minimumFractionDigits: 0 })}
+                  {(item.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 0 })}
                 </td>
               </tr>
             ))}
             <tr className="bg-gray-100 font-bold text-[13px]">
               <td className="border border-black p-2" colSpan={2}>รวมค่าใช้จ่ายทั้งสิ้น/Total</td>
               <td className="border border-black p-2 text-right">
-                {document.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 0 })}
+                {(document.totalAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 0 })}
               </td>
             </tr>
           </tbody>
@@ -481,28 +595,48 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
             <input 
               type="text"
               value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="พิมพ์หมายเหตุที่นี่..."
-              className="border-b border-dotted border-black flex-grow h-4 bg-transparent outline-none focus:bg-yellow-50/50 transition-colors px-1"
+              disabled={document.status === 'SIGNED' || document.status === 'EDSCARE_ARCHIVED'}
+              onChange={(e) => {
+                setNote(e.target.value);
+                setHasUnsavedChanges(true);
+              }}
+              placeholder={document.status === 'SIGNED' ? 'ไม่มีหมายเหตุเพิ่มเติม (เอกสารล็อกการแก้ไข)' : 'พิมพ์หมายเหตุที่นี่...'}
+              className="border-b border-dotted border-black flex-grow h-5 bg-transparent outline-none focus:bg-yellow-50/50 transition-colors px-1 disabled:opacity-80 disabled:cursor-not-allowed"
             />
           </div>
         </div>
           
-        <div className="border border-black p-1.5 font-bold mb-1.5 text-[11px] bg-gray-100/50 flex items-center">
-          <span className="shrink-0 mr-2">โปรดชำระเงินมัดจำ {document.depositPercent}% ของราคาประเมินก่อนเข้ารับบริการ / A Deposit of {document.depositPercent}% is required before surgery =</span>
-          <input 
-            type="text"
-            value={depositAmount}
-            onChange={(e) => setDepositAmount(e.target.value)}
-            onBlur={handleDepositBlur}
-            placeholder="ระบุยอดเงิน"
-            className="flex-grow min-w-0 bg-transparent border-b border-dotted border-black h-4 outline-none focus:bg-yellow-50/50 px-1 font-bold"
-          />
+        <div className="border border-black p-1.5 font-bold mb-1.5 text-[11px] bg-gray-100/50 flex flex-wrap items-center gap-1">
+          <span className="shrink-0 mr-1">โปรดชำระเงินมัดจำ {document.depositPercent}% ของราคาประเมินก่อนเข้ารับบริการ / A Deposit of {document.depositPercent}% is required before surgery =</span>
+          <div className="flex items-center flex-grow min-w-[160px]">
+            <input 
+              type="text"
+              value={depositAmount}
+              disabled={document.status === 'SIGNED' || document.status === 'EDSCARE_ARCHIVED'}
+              onChange={(e) => {
+                setDepositAmount(e.target.value);
+                setHasUnsavedChanges(true);
+              }}
+              onBlur={handleDepositBlur}
+              placeholder="ระบุยอดเงิน"
+              className="flex-grow min-w-0 bg-transparent border-b border-dotted border-black h-5 outline-none focus:bg-yellow-50/50 px-1 font-bold disabled:opacity-80 disabled:cursor-not-allowed"
+            />
+            {document?.totalAmount && document.status !== 'SIGNED' && document.status !== 'EDSCARE_ARCHIVED' && (
+              <button
+                type="button"
+                onClick={handleRecalculate80Percent}
+                title="คลิกเพื่อคำนวณยอดมัดจำ 80% อัตโนมัติ"
+                className="export-hide print:hidden text-[9px] text-blue-700 bg-blue-100/80 hover:bg-blue-200 border border-blue-300 rounded px-1.5 py-0.5 ml-2 cursor-pointer font-bold whitespace-nowrap shadow-2xs"
+              >
+                คำนวณ 80% (฿{((document.totalAmount || 0) * 0.8).toLocaleString()})
+              </button>
+            )}
+          </div>
         </div>
 
           <div className={`space-y-2 px-2 py-2 rounded-lg transition-colors ${showErrorHighlight ? 'bg-rose-50/80 border border-rose-200' : ''}`}>
             <label className="flex items-start gap-2 cursor-pointer group">
-              <div className={`mt-0.5 shrink-0 ${!isPending && 'opacity-50 pointer-events-none'}`}>
+              <div className={`mt-0.5 shrink-0 ${!isPending && !hasUnsavedChanges && 'opacity-50 pointer-events-none'}`}>
                 {agree1 ? (
                   <CheckSquare className="w-4 h-4 text-black" strokeWidth={2} />
                 ) : (
@@ -512,18 +646,21 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
                   type="checkbox" 
                   className="sr-only" 
                   checked={agree1} 
-                  onChange={(e) => isPending && setAgree1(e.target.checked)}
+                  onChange={(e) => {
+                    setAgree1(e.target.checked);
+                    setHasUnsavedChanges(true);
+                  }}
                 />
               </div>
               <div className="text-gray-800 text-[11px] leading-relaxed">
-                {document.agreementText1.split('\n').map((line, i) => (
+                {(document.agreementText1 || '').split('\n').map((line, i) => (
                   <p key={i} className="mb-0.5 last:mb-0">{line}</p>
                 ))}
               </div>
             </label>
 
             <label className="flex items-start gap-2 cursor-pointer group">
-              <div className={`mt-0.5 shrink-0 ${!isPending && 'opacity-50 pointer-events-none'}`}>
+              <div className={`mt-0.5 shrink-0 ${!isPending && !hasUnsavedChanges && 'opacity-50 pointer-events-none'}`}>
                 {agree2 ? (
                   <CheckSquare className="w-4 h-4 text-black" strokeWidth={2} />
                 ) : (
@@ -533,11 +670,14 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
                   type="checkbox" 
                   className="sr-only" 
                   checked={agree2} 
-                  onChange={(e) => isPending && setAgree2(e.target.checked)}
+                  onChange={(e) => {
+                    setAgree2(e.target.checked);
+                    setHasUnsavedChanges(true);
+                  }}
                 />
               </div>
               <div className="text-gray-800 text-[11px] leading-relaxed">
-                {document.agreementText2.split('\n').map((line, i) => (
+                {(document.agreementText2 || '').split('\n').map((line, i) => (
                   <p key={i} className="mb-1 last:mb-0">{line}</p>
                 ))}
               </div>
@@ -551,7 +691,7 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
             <span id="strikethrough-hint" className="export-hide text-[9px] font-normal text-blue-600 print:hidden bg-blue-50 px-2 py-0.5 rounded-full border border-blue-100">แตะที่ข้อความเพื่อขีดฆ่า</span>
           </div>
           <div className="text-gray-700">
-            {document.exclusions.split('\n').map((line, lineIndex) => (
+            {(document.exclusions || '').split('\n').map((line, lineIndex) => (
               <p key={lineIndex} className="mb-0.5 last:mb-0">
                 {line.split(',').map((part, partIndex) => {
                   const globalIndex = `${lineIndex}-${partIndex}`;
@@ -560,11 +700,12 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
                     <React.Fragment key={partIndex}>
                       <span 
                         onClick={() => {
-                          setStruckExclusions(prev => 
-                            prev.includes(globalIndex) 
+                          setStruckExclusions(prev => {
+                            setHasUnsavedChanges(true);
+                            return prev.includes(globalIndex) 
                               ? prev.filter(i => i !== globalIndex) 
-                              : [...prev, globalIndex]
-                          );
+                              : [...prev, globalIndex];
+                          });
                         }}
                         className={`cursor-pointer transition-colors duration-200 ${
                           isStruck 
@@ -584,13 +725,13 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
           </div>
         </div>
 
-        {/* Row 6: Signatures */}
+        {/* Row 6: Signatures (ใช้ local signatures ไม่เซฟออโต้จนกว่าจะกด Save) */}
         <div className="grid grid-cols-3 gap-8 text-[11px] mt-6 mb-1 px-4">
           
           {/* Patient Signature Slot (iPad Interactive) */}
           <div className="flex flex-col items-center">
             <div className="w-full border-b border-dotted border-black h-10 mb-2 flex items-end justify-center pb-1 relative">
-              {!document.signatures?.PATIENT && (!document.signature || document.signatures?.PATIENT) ? (
+              {!signatures?.PATIENT ? (
                 <div 
                   className={`export-hide print:hidden absolute inset-0 -top-4 rounded-xl border-2 border-dashed flex flex-col items-center justify-center transition-all ${
                     canSign 
@@ -616,21 +757,28 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
                   </span>
                 </div>
               ) : (
-                <div className="absolute bottom-0 w-full flex items-center justify-center translate-y-1">
+                <div className="absolute bottom-0 w-full flex items-center justify-center translate-y-1 group">
                   <img 
-                    src={document.signatures?.PATIENT?.signatureDataUrl || document.signature?.signatureDataUrl} 
+                    src={signatures.PATIENT.signatureDataUrl} 
                     alt="Signature" 
                     className="max-h-20 w-auto object-contain scale-[1.3] mix-blend-multiply"
                   />
+                  <button
+                    onClick={() => setSignModalRole('PATIENT')}
+                    className="export-hide print:hidden absolute -top-4 right-0 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-medium px-2 py-0.5 rounded-full border border-slate-300 shadow-2xs transition cursor-pointer"
+                    title="เซ็นใหม่"
+                  >
+                    เซ็นใหม่
+                  </button>
                 </div>
               )}
             </div>
             <div className="text-center w-full text-[9px] whitespace-nowrap tracking-tighter">
               (ผู้ป่วย, ญาติ / Patient or Representative)
             </div>
-            {(document.signatures?.PATIENT || document.signature) && (
+            {signatures?.PATIENT && (
                <div className="text-[9px] text-gray-500 mt-1">
-                 {document.signatures?.PATIENT?.signedAt || document.signature?.signedAt}
+                 {signatures.PATIENT.signedAt}
                </div>
             )}
           </div>
@@ -638,7 +786,7 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
           {/* Hospital Estimator Slot */}
           <div className="flex flex-col items-center">
             <div className="w-full border-b border-dotted border-black h-10 mb-2 flex items-end justify-center pb-1 relative">
-              {!document.signatures?.ESTIMATOR ? (
+              {!signatures?.ESTIMATOR ? (
                 <div 
                   className={`export-hide print:hidden absolute inset-0 -top-4 rounded-xl border-2 border-dashed flex flex-col items-center justify-center transition-all border-blue-400 bg-blue-50/50 cursor-pointer hover:bg-blue-100/60`}
                   onClick={() => setSignModalRole('ESTIMATOR')}
@@ -647,21 +795,28 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
                   <span className={`font-bold text-xs text-blue-700`}>แตะเพื่อลงลายมือชื่อ</span>
                 </div>
               ) : (
-                <div className="absolute bottom-0 w-full flex items-center justify-center translate-y-1">
+                <div className="absolute bottom-0 w-full flex items-center justify-center translate-y-1 group">
                   <img 
-                    src={document.signatures?.ESTIMATOR?.signatureDataUrl} 
+                    src={signatures.ESTIMATOR.signatureDataUrl} 
                     alt="Signature" 
                     className="max-h-20 w-auto object-contain scale-[1.3] mix-blend-multiply"
                   />
+                  <button
+                    onClick={() => setSignModalRole('ESTIMATOR')}
+                    className="export-hide print:hidden absolute -top-4 right-0 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-medium px-2 py-0.5 rounded-full border border-slate-300 shadow-2xs transition cursor-pointer"
+                    title="เซ็นใหม่"
+                  >
+                    เซ็นใหม่
+                  </button>
                 </div>
               )}
             </div>
             <div className="text-center w-full text-[9px] whitespace-nowrap tracking-tighter">
               (เจ้าหน้าที่ประเมินค่าใช้จ่าย / Hospital Estimator)
             </div>
-            {document.signatures?.ESTIMATOR && (
+            {signatures?.ESTIMATOR && (
                <div className="text-[9px] text-gray-500 mt-1">
-                 {document.signatures.ESTIMATOR.signedAt}
+                 {signatures.ESTIMATOR.signedAt}
                </div>
             )}
           </div>
@@ -669,7 +824,7 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
           {/* International Coordinator Slot */}
           <div className="flex flex-col items-center">
             <div className="w-full border-b border-dotted border-black h-10 mb-2 flex items-end justify-center pb-1 relative">
-              {!document.signatures?.COORDINATOR ? (
+              {!signatures?.COORDINATOR ? (
                 <div 
                   className={`export-hide print:hidden absolute inset-0 -top-4 rounded-xl border-2 border-dashed flex flex-col items-center justify-center transition-all border-blue-400 bg-blue-50/50 cursor-pointer hover:bg-blue-100/60`}
                   onClick={() => setSignModalRole('COORDINATOR')}
@@ -678,36 +833,43 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
                   <span className={`font-bold text-xs text-blue-700`}>แตะเพื่อลงลายมือชื่อ</span>
                 </div>
               ) : (
-                <div className="absolute bottom-0 w-full flex items-center justify-center translate-y-1">
+                <div className="absolute bottom-0 w-full flex items-center justify-center translate-y-1 group">
                   <img 
-                    src={document.signatures?.COORDINATOR?.signatureDataUrl} 
+                    src={signatures.COORDINATOR.signatureDataUrl} 
                     alt="Signature" 
                     className="max-h-20 w-auto object-contain scale-[1.3] mix-blend-multiply"
                   />
+                  <button
+                    onClick={() => setSignModalRole('COORDINATOR')}
+                    className="export-hide print:hidden absolute -top-4 right-0 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-medium px-2 py-0.5 rounded-full border border-slate-300 shadow-2xs transition cursor-pointer"
+                    title="เซ็นใหม่"
+                  >
+                    เซ็นใหม่
+                  </button>
                 </div>
               )}
             </div>
             <div className="text-center w-full text-[9px] whitespace-nowrap tracking-tighter">
               (ผู้ประสานงาน / International Coordinator)
             </div>
-            {document.signatures?.COORDINATOR && (
+            {signatures?.COORDINATOR && (
                <div className="text-[9px] text-gray-500 mt-1">
-                 {document.signatures.COORDINATOR.signedAt}
+                 {signatures.COORDINATOR.signedAt}
                </div>
             )}
           </div>
         </div>
 
         <div className="text-[9px] text-gray-600 mt-3">
-          <span className="font-bold">***หมายเหตุ เอกสารนี้มีระยะเวลา {document.validDays} วัน นับจากวันที่ทำการประเมินราคา</span>
-          <span> Remark: This document is valid {document.validDays} days after agreement to this estimate.</span>
+          <span className="font-bold">***หมายเหตุ เอกสารนี้มีระยะเวลา {document.validDays || 30} วัน นับจากวันที่ทำการประเมินราคา</span>
+          <span> Remark: This document is valid {document.validDays || 30} days after agreement to this estimate.</span>
         </div>
 
         {/* Row 7: Footer */}
         <div className="mt-auto pt-4 flex justify-between items-end text-[9px] text-gray-600">
           <div className="w-1/3"></div>
           <div className="w-1/3 text-center">1/1</div>
-          <div className="w-1/3 text-right">{document.formCode}</div>
+          <div className="w-1/3 text-right">{document.formCode || 'M/R-ADM-001.1 Rev.0'}</div>
         </div>
         
         </div> {/* End Content Wrapper */}
@@ -721,6 +883,133 @@ export default function CostEstimateDetail({ document, onBack, onSaveSignature }
         onClose={() => setSignModalRole(null)}
         onConfirmSignature={handleConfirmSignature}
       />
+
+      {/* Save / Export Modal (PDF / JPEG + Save Button) */}
+      <SaveExportModal
+        isOpen={isSaveModalOpen}
+        onClose={() => setIsSaveModalOpen(false)}
+        onConfirmSave={({ format, saveFormData }) => handleExportDocument(format, saveFormData)}
+        document={document}
+        isSaving={isExporting || isSubmittingSave}
+      />
+
+      {/* Exit Confirmation Dialog when there are unsaved changes */}
+      {showExitConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl border border-slate-100">
+            <div className="flex items-center space-x-3 text-amber-600 mb-3">
+              <AlertCircle className="w-6 h-6" />
+              <h3 className="font-bold text-base text-slate-900">มีข้อมูลที่ยังไม่ได้กดบันทึก</h3>
+            </div>
+            <p className="text-xs text-slate-600 mb-5 leading-relaxed">
+              คุณมีลายเซ็นหรือข้อมูลในแบบฟอร์มที่เพิ่งแก้ไขและยังไม่ได้กด <strong>บันทึก (Save)</strong> หากออกจากหน้านี้ ข้อมูลใหม่จะไม่ถูกบันทึกเข้าสู่ระบบ
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2 justify-end">
+              <button
+                onClick={() => setShowExitConfirm(false)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                อยู่ในหน้านี้ต่อ
+              </button>
+              <button
+                onClick={() => {
+                  setShowExitConfirm(false);
+                  onBack();
+                }}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 text-rose-600 text-xs font-semibold hover:bg-rose-50 cursor-pointer"
+              >
+                ออกโดยไม่บันทึก
+              </button>
+              <button
+                onClick={async () => {
+                  const success = await commitSaveToSystem();
+                  if (success) {
+                    setShowExitConfirm(false);
+                    onBack();
+                  }
+                }}
+                className="px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm cursor-pointer"
+              >
+                💾 บันทึกและออก
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EDSCare Confirmation Modal */}
+      {showArchiveModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div 
+            className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-100"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-gradient-to-r from-emerald-800 to-teal-900 text-white p-5 flex items-start justify-between">
+              <div className="flex items-center space-x-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center text-emerald-300">
+                  <ShieldCheck className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base">ยืนยันการนำเข้า EDSCare</h3>
+                  <p className="text-xs text-emerald-200">บันทึกประวัติการนำเข้าไฟล์เวชระเบียน</p>
+                </div>
+              </div>
+              <button 
+                onClick={() => setShowArchiveModal(false)}
+                className="text-emerald-300 hover:text-white p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 text-xs space-y-1">
+                <div className="font-bold text-slate-800">{document.patientName}</div>
+                <div className="text-slate-500">HN: {document.hn} • {document.procedure || document.documentType}</div>
+                <div className="text-blue-700 font-semibold pt-1">
+                  Signed PDF: <span className="font-mono">cost-estimate-{document.hn}.pdf</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 block mb-1">
+                  ชื่อเจ้าหน้าที่ผู้ทำรายการนำเข้า:
+                </label>
+                <input
+                  type="text"
+                  value={staffNameInput}
+                  onChange={(e) => setStaffNameInput(e.target.value)}
+                  placeholder="ระบุชื่อเจ้าหน้าที่..."
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  ระบบจะบันทึกวัน-เวลา และชื่อเจ้าหน้าที่ลงใน Audit Log อัตโนมัติ และเปลี่ยนสถานะเป็นสีเขียว
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-slate-50 px-6 py-4 border-t border-slate-200 flex justify-end space-x-2">
+              <button
+                type="button"
+                onClick={() => setShowArchiveModal(false)}
+                disabled={isSubmittingArchive}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-semibold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmArchive}
+                disabled={isSubmittingArchive}
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md shadow-emerald-500/20 active:scale-95 disabled:opacity-50 cursor-pointer flex items-center"
+              >
+                <Check className="w-4 h-4 mr-1.5" strokeWidth={3} />
+                {isSubmittingArchive ? 'กำลังบันทึก...' : 'ยืนยันปิดงาน EDSCare'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

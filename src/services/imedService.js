@@ -1,37 +1,45 @@
 /**
  * iMed Integration Service (Hospital Information System Integration Layer)
  * 
- * NOTE TO PI LEK (สำหรับพี่เล็กเชื่อมต่อระบบ iMed):
- * โครงสร้าง Service นี้ถูกออกแบบตาม Clean Architecture เพื่อแยก UI ออกจาก Data Layer
- * ปัจจุบันระบบทำงานด้วย Mock In-Memory & LocalStorage (USE_REAL_IMED_API = false)
- * 
- * เมื่อต้องการเชื่อมต่อกับระบบ iMed จริงในอนาคต:
- * 1. เปลี่ยน USE_REAL_IMED_API เป็น true หรือใส่ VITE_IMED_API_URL ใน .env
- * 2. เปลี่ยนการทำงานในฟังก์ชัน fetch จาก Mock เป็น REST API Endpoints ของ iMed
+ * Clean Architecture Data Layer:
+ * Supports Dual Mode:
+ * 1. Real Backend API (FastAPI with PyMuPDF Pure Vector PDF Pipeline)
+ * 2. LocalStorage Fallback (when backend is offline)
  */
 
-import { INITIAL_MOCK_DOCUMENTS } from '../mock/mockDocuments';
+import { generateInitialMockDocuments } from '../mock/mockDocuments';
 
-const STORAGE_KEY = 'bsi_imed_mock_documents_v1';
-export const USE_REAL_IMED_API = false;
-export const IMED_API_BASE_URL = import.meta.env.VITE_IMED_API_URL || 'https://imed-api.siriroj.bdms.co.th/api/v1';
+const STORAGE_KEY = 'bsi_imed_mock_documents_phase1';
+const API_BASE_URL = '/api';
 
-// Helper to get active documents from LocalStorage fallback
-function getStoredDocuments() {
+// Helper to check if backend is reachable
+async function checkBackendAlive() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(INITIAL_MOCK_DOCUMENTS));
-      return JSON.parse(JSON.stringify(INITIAL_MOCK_DOCUMENTS));
-    }
-    return JSON.parse(raw);
-  } catch (e) {
-    console.error('Error reading stored documents:', e);
-    return JSON.parse(JSON.stringify(INITIAL_MOCK_DOCUMENTS));
+    const res = await fetch(`${API_BASE_URL}/health`, { signal: AbortSignal.timeout(1000) });
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 
-function saveStoredDocuments(docs) {
+// LocalStorage helpers
+export function getStoredDocuments() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      const initial = generateInitialMockDocuments();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(initial));
+      return initial;
+    }
+    const parsed = JSON.parse(raw);
+    return parsed.filter(item => item.documentCategory !== 'IMAGE_DRAWING');
+  } catch (e) {
+    console.error('Error reading stored documents:', e);
+    return generateInitialMockDocuments();
+  }
+}
+
+export function saveStoredDocuments(docs) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(docs));
   } catch (e) {
@@ -40,64 +48,120 @@ function saveStoredDocuments(docs) {
 }
 
 /**
- * ดึงรายการเอกสารทั้งหมด (รองรับ Filter & Search)
- * @param {Object} options { search, status, category }
- * @returns {Promise<Array>}
+ * ดึงรายการเอกสารทั้งหมด
  */
 export async function fetchDocumentList(options = {}) {
-  // Simulate network latency like a real hospital API
-  await new Promise(resolve => setTimeout(resolve, 150));
+  const isBackendUp = await checkBackendAlive();
 
-  if (USE_REAL_IMED_API) {
-    // [FOR PI LEK]: Real REST API implementation
-    // const params = new URLSearchParams(options);
-    // const res = await fetch(`${IMED_API_BASE_URL}/documents?${params.toString()}`);
-    // return await res.json();
-    throw new Error('Real iMed API is not yet configured');
+  if (isBackendUp) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/documents`);
+      if (res.ok) {
+        const backendDocs = await res.json();
+        if (Array.isArray(backendDocs) && backendDocs.length > 0) {
+          // Merge with local state if needed
+          return filterDocuments(backendDocs, options);
+        }
+      }
+    } catch (err) {
+      console.warn('Backend fetch failed, falling back to local storage:', err);
+    }
   }
 
-  // Mock implementation
+  // Fallback to LocalStorage
   let list = getStoredDocuments();
-  const { search, status, category } = options;
+  return filterDocuments(list, options);
+}
 
+function filterDocuments(list, options = {}) {
+  const { search, status, category, dateFilter = 'TODAY', customStartDate, customEndDate } = options;
+
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+  const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  const yesterdayStart = new Date(todayStart.getTime() - 24 * 60 * 60 * 1000);
+  const yesterdayEnd = new Date(todayStart.getTime() - 1);
+  const last7DaysStart = new Date(todayStart.getTime() - 7 * 24 * 60 * 60 * 1000);
+
+  let filtered = [...list];
+
+  // 1. Date Filter
+  if (dateFilter && dateFilter !== 'ALL') {
+    filtered = filtered.filter(item => {
+      const itemDate = item.isoCreatedAt ? new Date(item.isoCreatedAt) : new Date(item.createdDate);
+      if (isNaN(itemDate.getTime())) return true;
+
+      if (dateFilter === 'TODAY') {
+        return itemDate >= todayStart && itemDate <= todayEnd;
+      }
+      if (dateFilter === 'YESTERDAY') {
+        return itemDate >= yesterdayStart && itemDate <= yesterdayEnd;
+      }
+      if (dateFilter === 'LAST_7_DAYS') {
+        return itemDate >= last7DaysStart && itemDate <= todayEnd;
+      }
+      if (dateFilter === 'CUSTOM') {
+        let match = true;
+        if (customStartDate) {
+          const start = new Date(customStartDate);
+          start.setHours(0, 0, 0, 0);
+          match = match && itemDate >= start;
+        }
+        if (customEndDate) {
+          const end = new Date(customEndDate);
+          end.setHours(23, 59, 59, 999);
+          match = match && itemDate <= end;
+        }
+        return match;
+      }
+      return true;
+    });
+  }
+
+  // 2. Status match
   if (status && status !== 'ALL') {
-    list = list.filter(item => item.status === status);
+    filtered = filtered.filter(item => item.status === status);
   }
 
+  // 3. Category match
   if (category && category !== 'ALL') {
-    list = list.filter(item => item.documentCategory === category);
+    filtered = filtered.filter(item => item.documentCategory === category);
   }
 
+  // 4. Search term match
   if (search && search.trim()) {
     const term = search.trim().toLowerCase();
-    list = list.filter(item =>
-      item.hn.toLowerCase().includes(term) ||
-      item.patientName.toLowerCase().includes(term) ||
-      item.documentType.toLowerCase().includes(term) ||
-      item.department.toLowerCase().includes(term)
+    filtered = filtered.filter(item =>
+      (item.hn && item.hn.toLowerCase().includes(term)) ||
+      (item.patientName && item.patientName.toLowerCase().includes(term)) ||
+      (item.documentType && item.documentType.toLowerCase().includes(term)) ||
+      (item.department && item.department.toLowerCase().includes(term)) ||
+      (item.procedure && item.procedure.toLowerCase().includes(term))
     );
   }
 
-  return list;
+  return filtered;
 }
 
 /**
- * ดึงข้อมูลเอกสารและผู้ป่วยรายใบ (Document Detail)
- * @param {string} documentId
- * @returns {Promise<Object>}
+ * ดึงข้อมูลเอกสารรายใบ
  */
 export async function fetchDocumentById(documentId) {
-  await new Promise(resolve => setTimeout(resolve, 100));
+  const isBackendUp = await checkBackendAlive();
 
-  if (USE_REAL_IMED_API) {
-    // [FOR PI LEK]: Real REST API implementation
-    // const res = await fetch(`${IMED_API_BASE_URL}/documents/${documentId}`);
-    // return await res.json();
-    throw new Error('Real iMed API is not yet configured');
+  if (isBackendUp) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('Backend fetch by id failed:', err);
+    }
   }
 
   const list = getStoredDocuments();
-  const doc = list.find(item => item.id === documentId);
+  const doc = list.find(item => item.id === documentId || item.hn === documentId);
   if (!doc) {
     throw new Error(`ไม่พบเอกสารรหัส ${documentId} ในระบบ`);
   }
@@ -105,18 +169,9 @@ export async function fetchDocumentById(documentId) {
 }
 
 /**
- * ส่งข้อมูลลายเซ็นเพื่อบันทึกลงระบบ iMed (Submit Signature)
- * @param {Object} payload 
- * @param {string} payload.documentId
- * @param {string} payload.signatureDataUrl (Base64 PNG from Canvas)
- * @param {string} payload.signerName
- * @param {string} payload.relationship
- * @param {string} [payload.witnessName]
- * @returns {Promise<Object>}
+ * ส่งข้อมูลลายเซ็นเพื่อบันทึกลงระบบ และสั่ง Stamp Vector Signed PDF สู่ Outbox
  */
 export async function submitDocumentSignature(payload) {
-  await new Promise(resolve => setTimeout(resolve, 300));
-
   const now = new Date();
   const thaiFormattedDate = now.toLocaleDateString('th-TH', {
     year: 'numeric',
@@ -140,37 +195,124 @@ export async function submitDocumentSignature(payload) {
     verifiedStatus: 'DIGITALLY_SIGNED'
   };
 
-  if (USE_REAL_IMED_API) {
-    // [FOR PI LEK]: Real REST API implementation
-    // const res = await fetch(`${IMED_API_BASE_URL}/documents/${payload.documentId}/sign`, {
-    //   method: 'POST',
-    //   headers: { 'Content-Type': 'application/json' },
-    //   body: JSON.stringify(signatureRecord)
-    // });
-    // return await res.json();
-    throw new Error('Real iMed API is not yet configured');
-  }
-
-  // Update in stored documents
+  // Always update LocalStorage for instant reactivity
   const list = getStoredDocuments();
   const targetIndex = list.findIndex(item => item.id === payload.documentId);
-  if (targetIndex === -1) {
-    throw new Error(`ไม่พบเอกสารรหัส ${payload.documentId}`);
+  let updatedDoc = null;
+
+  if (targetIndex !== -1) {
+    const prevSignatures = list[targetIndex].signatures || {};
+    if (list[targetIndex].signature && !prevSignatures.PATIENT) {
+      prevSignatures.PATIENT = list[targetIndex].signature;
+    }
+
+    updatedDoc = {
+      ...list[targetIndex],
+      ...(payload.note !== undefined && { note: payload.note }),
+      ...(payload.depositAmount !== undefined && { depositAmount: payload.depositAmount }),
+      ...(payload.struckExclusions !== undefined && { struckExclusions: payload.struckExclusions }),
+      ...(payload.agree1 !== undefined && { agree1: payload.agree1 }),
+      ...(payload.agree2 !== undefined && { agree2: payload.agree2 }),
+      status: 'SIGNED',
+      signature: payload.role === 'PATIENT' ? signatureRecord : list[targetIndex].signature,
+      signatures: {
+        ...prevSignatures,
+        [payload.role || 'PATIENT']: signatureRecord
+      },
+      signedAt: thaiFormattedDate,
+      isoSignedAt: now.toISOString(),
+      updatedDate: thaiFormattedDate
+    };
+
+    list[targetIndex] = updatedDoc;
+    saveStoredDocuments(list);
   }
 
-  const prevSignatures = list[targetIndex].signatures || {};
-  if (list[targetIndex].signature && !prevSignatures.PATIENT) {
-    prevSignatures.PATIENT = list[targetIndex].signature;
+  // If Backend is alive, execute Pure Vector PDF Stamping
+  const isBackendUp = await checkBackendAlive();
+  if (isBackendUp) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(payload.documentId)}/sign-and-stamp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedDoc || payload)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return {
+          success: true,
+          message: 'บันทึกลายเซ็นและสร้างไฟล์ Vector Signed PDF ลงใน Outbox เรียบร้อยแล้ว',
+          document: data.document || updatedDoc,
+          pdfStamped: data.pdfStamped
+        };
+      }
+    } catch (backendErr) {
+      console.warn('Backend sign-and-stamp failed, local state preserved:', backendErr);
+    }
   }
+
+  return {
+    success: true,
+    message: 'บันทึกลายเซ็นและอัปเดตสถานะเป็น "เซ็นแล้ว (รอเข้า EDSCare)" เรียบร้อยแล้ว',
+    document: updatedDoc
+  };
+}
+
+/**
+ * ยืนยันการนำเข้า EDSCare แล้ว (Confirm EDSCare Archived)
+ */
+export async function confirmEDSCareArchived(documentId, staffName = 'พว. สุภาพร ชัยเจริญ (เวชระเบียน)') {
+  const isBackendUp = await checkBackendAlive();
+
+  if (isBackendUp) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/confirm-edscare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ staffName })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        // sync to local
+        const list = getStoredDocuments();
+        const idx = list.findIndex(i => i.id === documentId);
+        if (idx !== -1) {
+          list[idx] = data.document;
+          saveStoredDocuments(list);
+        }
+        return {
+          success: true,
+          message: 'ยืนยันนำเข้า EDSCare เรียบร้อยแล้ว สถานะเปลี่ยนเป็น EDSCARE_ARCHIVED (สีเขียว)',
+          document: data.document
+        };
+      }
+    } catch (err) {
+      console.warn('Backend confirm-edscare failed, updating locally:', err);
+    }
+  }
+
+  // Fallback locally
+  const list = getStoredDocuments();
+  const targetIndex = list.findIndex(item => item.id === documentId);
+  if (targetIndex === -1) {
+    throw new Error(`ไม่พบเอกสารรหัส ${documentId}`);
+  }
+
+  const now = new Date();
+  const thaiFormattedDate = now.toLocaleDateString('th-TH', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 
   const updatedDoc = {
     ...list[targetIndex],
-    status: 'SIGNED',
-    signature: payload.role === 'PATIENT' ? signatureRecord : list[targetIndex].signature,
-    signatures: {
-      ...prevSignatures,
-      [payload.role || 'PATIENT']: signatureRecord
-    },
+    status: 'EDSCARE_ARCHIVED',
+    archivedAt: thaiFormattedDate,
+    archivedTimestamp: now.toISOString(),
+    archivedBy: staffName.trim() || 'เจ้าหน้าที่เวชระเบียน',
     updatedDate: thaiFormattedDate
   };
 
@@ -179,17 +321,79 @@ export async function submitDocumentSignature(payload) {
 
   return {
     success: true,
-    message: 'บันทึกลายเซ็นและอัปเดตสถานะในระบบเรียบร้อยแล้ว',
+    message: 'ยืนยันนำเข้า EDSCare เรียบร้อยแล้ว สถานะเปลี่ยนเป็น EDSCARE_ARCHIVED (สีเขียว)',
     document: updatedDoc
   };
 }
 
 /**
- * รีเซ็ตข้อมูลกลับสู่ค่าเริ่มต้น Mock (สำหรับทดสอบ Flow)
+ * บันทึกอัปเดตข้อมูลเอกสาร (Note, เงินมัดจำ, ข้อความขีดฆ่า)
+ */
+export async function updateDocumentData(documentId, updates) {
+  const isBackendUp = await checkBackendAlive();
+
+  if (isBackendUp) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const list = getStoredDocuments();
+        const idx = list.findIndex(i => i.id === documentId);
+        if (idx !== -1) {
+          list[idx] = data.document;
+          saveStoredDocuments(list);
+        }
+        return {
+          success: true,
+          message: 'บันทึกข้อมูลเอกสารเรียบร้อยแล้ว',
+          document: data.document
+        };
+      }
+    } catch (err) {
+      console.warn('Backend update failed:', err);
+    }
+  }
+
+  // Local update
+  const list = getStoredDocuments();
+  const targetIndex = list.findIndex(item => item.id === documentId);
+  if (targetIndex === -1) {
+    throw new Error(`ไม่พบเอกสารรหัส ${documentId}`);
+  }
+
+  const thaiFormattedDate = new Date().toLocaleDateString('th-TH', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const updatedDoc = {
+    ...list[targetIndex],
+    ...updates,
+    updatedDate: thaiFormattedDate
+  };
+
+  list[targetIndex] = updatedDoc;
+  saveStoredDocuments(list);
+
+  return {
+    success: true,
+    message: 'บันทึกข้อมูลเอกสารเรียบร้อยแล้ว',
+    document: updatedDoc
+  };
+}
+
+/**
+ * รีเซ็ตข้อมูลกลับสู่ค่าเริ่มต้น
  */
 export function resetMockData() {
-  // Use a deep clone of the initial mock documents so we don't accidentally mutate it later
-  const freshDocs = JSON.parse(JSON.stringify(INITIAL_MOCK_DOCUMENTS));
+  const freshDocs = generateInitialMockDocuments();
   localStorage.setItem(STORAGE_KEY, JSON.stringify(freshDocs));
   return freshDocs;
 }

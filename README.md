@@ -1,73 +1,78 @@
-# ระบบเซ็นเอกสารดิจิทัลบน iPad (iPad Document e-Sign Prototype)
+# ระบบเซ็นเอกสารดิจิทัลบน iPad (iPad Document e-Sign Pipeline)
 ### โรงพยาบาลกรุงเทพสิริโรจน์ (Bangkok Hospital Siriroj)
 
-ระบบต้นแบบ (Prototype Web Application) สำหรับการจัดการและลงลายมือชื่อดิจิทัลบนเอกสารทางการแพทย์ผ่าน iPad โดยออกแบบให้พร้อมสำหรับการเชื่อมต่อกับระบบโรงพยาบาล **iMed (HIS)** ในอนาคต
+ระบบจัดการและลงลายมือชื่อดิจิทัลทางการแพทย์ผ่าน iPad เชื่อมโยงระบบโรงพยาบาล **iMed (HIS)** และ **EDSCare (EHR Archive)** ด้วยมาตรฐาน **Pure PDF Pipeline (Phase 1)**
 
 ---
 
-## 📱 จุดเด่นและการออกแบบสำหรับ iPad (Key Features)
+## 🚀 สรุปงานเฟส 1 (Phase 1 Implemented Features)
 
-1. **หน้ารายการเอกสารรอเซ็น (Document List View):**
-   - แสดงรายการเอกสารที่ส่งมาจากคลินิก/หอผู้ป่วย พร้อมระบุ HN, ชื่อผู้ป่วย, ประเภทเอกสาร, วันที่, และสถานะ
-   - มีระบบ **Search** ค้นหาด้วย HN หรือชื่อคนไข้ และ **Filter** คัดกรองตามหมวดหมู่ (ทุกประเภท, ประเมินค่ารักษา, วาดอิสระ) และสถานะเอกสาร
-   - แสดงตัวเลขสรุป (KPI Summary) เอกสารรอเซ็น / เซ็นแล้วในรอบเวร
+1. **Pure PDF Pipeline (ตัด JPEG ออก 100%):**
+   - ข้อความและตารางคมชัดระดับ Vector สำหรับมาตรฐานเวชระเบียน
+   - ขนาดไฟล์เล็กมาก (~14–300 KB) ประหยัดพื้นที่จัดเก็บเวชระเบียนของโรงพยาบาล
+   - ส่งออกเอกสาร Signed PDF สู่โฟลเดอร์ `\Outbox` พร้อมฝัง **Audit Trail** ลายเซ็นตามกฎหมาย
 
-2. **ระบบเอกสาร 2 รูปแบบ (Dual Document Modes):**
-   - **โหมดฟอร์มโครงสร้าง (Structured Form Mode):** เช่น ใบประเมินค่ารักษาพยาบาล (Cost Estimate)
-     - รองรับการกรอกยอดเงินมัดจำ, พิมพ์หมายเหตุ, และแตะเพื่อ **ขีดฆ่า (Strikethrough)** ข้อยกเว้นการรักษา
-     - มีช่องเซ็นลายเซ็นแบ่งตามบทบาท (ผู้ป่วย, เจ้าหน้าที่ประเมิน, ผู้ประสานงาน)
-   - **โหมดวาดอิสระบนภาพสแกน (Freehand Image Annotation Mode):** 
-     - รองรับการรับไฟล์รูปภาพ (เช่น เอกสารที่สแกนแล้ว) จาก iMed มาเป็นพื้นหลัง
-     - สามารถใช้ Apple Pencil ขีดเขียน, วาด, หรือเซ็นทับลงบนรูปภาพได้อย่างอิสระเต็มแผ่น
+2. **Python Ingestion Service (PyMuPDF):**
+   - โฟลเดอร์ `python-service/` พร้อมระบบสแกน `shared/inbox/` สำหรับไฟล์ Print-to-PDF จาก iMed
+   - สกัดข้อความดิจิทัล 100% ด้วย PyMuPDF (HN, VN, ชื่อผู้ป่วย, ตารางค่ารักษา, ยอดรวมประเมิน) ไร้ความเพี้ยนจาก OCR
+   - คำนวณยอดเงินมัดจำ 80% ให้อัตโนมัติ และบันทึกลงฐานข้อมูลสถานะ `PENDING`
+   - มีสคริปต์ `generate_sample_imed_pdf.py` และ `sign_pdf_stamper.py` สำหรับทดสอบครบวงจร
 
-3. **หน้าจอลงลายมือชื่อ (Signature Canvas):**
-   - ปรับแต่ง Canvas ความละเอียดสูง (High-DPI Retina Display) ลายเส้นคมชัด
-   - ป้องกันการเลื่อน/เด้งของหน้าจอขณะจรดปากกาเซ็น (`touch-action: none`)
-   - ปุ่มฟังก์ชัน: ล้างลายเซ็น (Clear), ยืนยันการเซ็นเอกสาร (Confirm)
+3. **หน้ารายการเอกสารบน iPad (Document List & History):**
+   - **ตัวกรองวันที่:** ค่าเริ่มต้นแสดงเฉพาะ **"วันนี้ (Today)"** และเลือกดูย้อนหลัง (เมื่อวาน, 7 วัน, กำหนดช่วงวันที่เอง, ทั้งหมด)
+   - **สถานะ 3 ระดับ:**
+     - 🟡 `PENDING` (รอลงนามบน iPad)
+     - 🔵 `SIGNED` (เซ็นแล้ว - รอเข้า EDSCare)
+     - 🟢 `EDSCARE_ARCHIVED` (นำเข้า EDSCare แล้ว)
+   - **แถบแจ้งเตือนอัจฉริยะ (Alert Banners):**
+     - แถบเหลืองเตือนเอกสารเซ็นเสร็จค้างเกิน 2 ชั่วโมง
+     - แถบแดงเตือนเอกสารตกค้างข้ามวัน (Overdue)
+   - **ปุ่มยืนยันเข้า EDSCare:** กดบันทึกชื่อเจ้าหน้าที่และเวลาที่นำเข้าไฟล์เสร็จสิ้น
 
-4. **การส่งออกเอกสารและการประมวลผล (Export & Processing):**
-   - ระบบ Frontend จะทำการ "รวมร่าง" (Merge) ระหว่าง ฟอร์ม/รูปภาพพื้นหลัง และ รอยปากกา/ลายเซ็น
-   - สามารถกด **บันทึกเป็น JPEG (Export to JPEG)** เพื่อแปลงหน้าจอทั้งหมดให้เป็นไฟล์ภาพแผ่นเดียวที่สะอาดหมดจด (ลบเส้นประและ UI นำทางออกอัตโนมัติขณะเซฟ)
+4. **การทำงานบน iPad (iPad Touch & Apple Pencil Optimized):**
+   - ช่องพิมพ์ / เขียนลายมือ Note (หมายเหตุ)
+   - ช่องยอดเงินมัดจำ คำนวณ 80% ให้อัตโนมัติ พร้อมปุ่มคำนวณใหม่
+   - ข้อความขีดฆ่า (This Estimate not Include) แตะเพื่อเปิด/ปิดขีดฆ่าแบบเรียลไทม์
+   - ช่องเซ็น 3 ช่อง (ผู้ป่วย, เจ้าหน้าที่ประเมินราคา, ผู้ประสานงานสิทธิ์)
+   - ปุ่ม `[ 💾 บันทึกเอกสาร (Save PDF) ]` ชัดเจน ไม่ Auto-save เพื่อให้ตรวจทานก่อน
+   - ระบบเตือน Exit Confirmation ป้องกันการออกจากหน้าโดยไม่บันทึกข้อมูล
 
 ---
 
-## 🔌 คู่มือสำหรับ "พี่เล็ก" ในการเชื่อมต่อระบบ iMed (Integration Guide)
+## 🔌 คู่มือสำหรับ "พี่เล็ก" และทีมไอที (Integration Guide)
 
-ระบบนี้สร้างขึ้นโดยแยก **UI Components** ออกจาก **Data & Mock Service Layer** หน้าจอ UI จะไม่มีการเรียก Mock Data โดยตรง แต่จะเรียกผ่าน Service Interface:
+### ข้อมูลจะเข้ามาในระบบอย่างไร? (2 ช่องทาง):
+1. **ช่องทางที่ 1: Shared Folder Ingestion (วิธีหลัก - ไม่ต้องแก้โค้ดระบบ iMed เลย):**
+   - จนท. หน้างานสั่ง **Print to PDF** จาก iMed บันทึกลง Network Shared Folder (เช่น `\\shared\inbox\`)
+   - Python Ingestion Service (`PyMuPDF`) ตรวจพบไฟล์ใหม่ สกัดข้อความดิจิทัล 100% บันทึกลง Database สถานะ `PENDING`
+   - หน้าจอ iPad จะแสดงรายการขึ้นมาให้เซ็นทันที
+2. **ช่องทางที่ 2: Direct REST API (กรณี iMed สะดวกยิง API เข้ามาตรงๆ):**
+   - ยิง `POST /api/documents` พร้อม JSON ข้อมูลคนไข้และค่ารักษา
+   - ใน `src/services/imedService.js` สามารถเปิด `USE_REAL_IMED_API = true` เพื่อเชื่อมต่อไปยัง API Endpoint ของ รพ. ได้ทันที
 
-* ไฟล์ Service หลัก: `src/services/imedService.js`
-* ไฟล์ Mock Data: `src/mock/mockDocuments.js`
+*(อ่านรายละเอียดฉบับเต็มและ Mermaid Diagram ได้ที่ [INTEGRATION_PLAN.md](file:///d:/ipad-document-sign/INTEGRATION_PLAN.md#11-วิธีการและช่องทางนำข้อมูลเข้าสู่ระบบ-data-ingestion-mechanisms))*
 
-### รูปแบบเอกสาร (Document Categories):
-ระบบรองรับประเภทเอกสาร `documentCategory` ใน Payload ที่ดึงจาก iMed 2 แบบหลัก:
-1. `"COST_ESTIMATE"`: จะถูกนำไป Render ด้วยคอมโพเนนต์ `CostEstimateDetail.jsx` (หน้าต่างโครงสร้างฟอร์ม และมีช่องเซ็นแบบป็อปอัป)
-2. `"IMAGE_DRAWING"`: จะถูกนำไป Render ด้วยคอมโพเนนต์ `ImageDrawingDetail.jsx` (หน้าต่างวาดเขียนอิสระทับบนรูปภาพ โดยต้องส่ง `imageUrl` แนบมาด้วย)
+### โครงสร้างโฟลเดอร์ Python Service:
+- `python-service/shared/inbox/`: จุดรับไฟล์ Print to PDF จาก iMed
+- `python-service/shared/outbox/`: จุดรอไฟล์ Signed PDF สำหรับโปรแกรม EDSCare
+- `python-service/shared/archived/`: จุดเก็บไฟล์ที่เข้า EDSCare แล้ว
 
-### สเปกข้อมูลที่รอรับจาก iMed (Mock Data Structure):
-ดูโครงสร้าง JSON แบบเต็มได้ที่ `src/mock/mockDocuments.js` โดยมีจุดที่น่าสนใจคือ:
-```json
-{
-  "id": "DOC-2026-006",
-  "hn": "67-26-025897",
-  "documentCategory": "IMAGE_DRAWING",
-  "imageUrl": "https://imed.example.com/api/files/scanned-doc-123.jpg",
-  "status": "PENDING"
-}
+### คำสั่งรัน Python Ingestion Service:
+```bash
+# 1. สร้างไฟล์ตัวอย่างจำลองจาก iMed
+python python-service/generate_sample_imed_pdf.py
+
+# 2. สแกนและดึงข้อมูลเข้าสู่ระบบ
+python python-service/ingestion_service.py --scan
+
+# 3. รันเป็น Background Service ตรวจจับโฟลเดอร์อัตโนมัติ
+python python-service/ingestion_service.py --watch --interval 5
 ```
 
-### การตั้งค่าการเชื่อมต่อ iMed REST API จริง:
-1. เปิดไฟล์ `src/services/imedService.js`
-2. ปรับตัวแปร `USE_REAL_IMED_API = true`
-3. นำโค้ด `fetch` ที่เตรียม Template ไว้ในฟังก์ชันต่างๆ มาปรับ URL และ Header ตามที่ iMed กำหนด:
-   - `fetchDocumentList()`: ดึงรายการเอกสาร
-   - `fetchDocumentById()`: ดึงข้อมูลเอกสารโดยละเอียด
-   - `submitDocumentSignature()`: ส่งสถานะ หรือ ข้อมูลกลับไปที่ iMed (ในเวอร์ชันปัจจุบัน สำหรับโหมดวาดเขียนอิสระ การเซฟจะเป็นการ Save ลงเครื่อง iPad/Browser โดยตรง แต่สามารถปรับให้ส่ง Base64 ของภาพที่รวมร่างแล้ว กลับไปบันทึกที่ iMed ได้เช่นกันที่ฟังก์ชัน `handleSaveJpeg` ในไฟล์คอมโพเนนต์)
-
 ---
 
-## 💻 วิธีการรันโปรเจกต์และทดสอบบน iPad
+## 💻 วิธีการรัน Frontend บน iPad & คอมพิวเตอร์
 
 1. รันบนเครื่องคอมพิวเตอร์: `npm run dev`
-2. เชื่อมต่อ iPad เข้ากับ Wi-Fi เดียวกันกับคอมพิวเตอร์
-3. ดู IP Address ใน Terminal ที่แสดงขึ้นมา (เช่น `http://192.168.1.XX:5173`)
-4. เปิดเบราว์เซอร์ **Safari บน iPad** แล้วพิมพ์ URL ดังกล่าว ทดลองใช้ Apple Pencil เซ็นเอกสารได้ทันที
+2. เชื่อมต่อ iPad เข้ากับ Wi-Fi เดียวกัน
+3. เปิดเบราว์เซอร์ **Safari บน iPad** แล้วพิมพ์ URL ที่แสดงใน Terminal (เช่น `http://192.168.1.XX:5173`)

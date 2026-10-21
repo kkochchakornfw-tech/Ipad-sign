@@ -1,12 +1,26 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ChevronLeft, Eraser, Download, CheckCircle2, AlertCircle, ArrowLeft } from 'lucide-react';
+import { 
+  ChevronLeft, 
+  Eraser, 
+  Download, 
+  CheckCircle2, 
+  AlertCircle, 
+  ArrowLeft,
+  Save,
+  FileText,
+  Image,
+  Loader2
+} from 'lucide-react';
 import { toJpeg } from 'html-to-image';
+import { jsPDF } from 'jspdf';
 import { saveAs } from 'file-saver';
+import SaveExportModal from './SaveExportModal';
 
 export default function ImageDrawingDetail({ document, onBack, onSaveSignature }) {
   const [toastMessage, setToastMessage] = useState(null);
   const [errorToast, setErrorToast] = useState(null);
   const [isExporting, setIsExporting] = useState(false);
+  const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
   
   const containerRef = useRef(null);
   const canvasRef = useRef(null);
@@ -86,14 +100,14 @@ export default function ImageDrawingDetail({ document, onBack, onSaveSignature }
     }
   };
 
-  const handleSaveJpeg = async () => {
+  const handleExportDocument = async (format = 'PDF') => {
     if (!containerRef.current) return;
     setIsExporting(true);
     try {
       const node = containerRef.current;
       
       const exportOptions = {
-        quality: 1.0,
+        quality: 0.98,
         backgroundColor: 'white',
         pixelRatio: 2,
         width: node.offsetWidth,
@@ -107,44 +121,101 @@ export default function ImageDrawingDetail({ document, onBack, onSaveSignature }
         }
       };
 
-      // Wait a tick for CSS changes
       await new Promise(resolve => setTimeout(resolve, 50));
+      const dataUrl = await toJpeg(node, exportOptions);
 
-      if (window.showSaveFilePicker) {
-        const handle = await window.showSaveFilePicker({
-          suggestedName: `annotated-doc-${document.hn}.jpg`,
-          types: [{
-            description: 'JPEG Image',
-            accept: { 'image/jpeg': ['.jpg', '.jpeg'] }
-          }]
+      if (format === 'PDF') {
+        const pdf = new jsPDF({
+          orientation: 'portrait',
+          unit: 'mm',
+          format: 'a4',
+          compress: true
         });
-        
-        const dataUrl = await toJpeg(node, exportOptions);
-        const response = await fetch(dataUrl);
-        const blob = await response.blob();
-        
-        const writable = await handle.createWritable();
-        await writable.write(blob);
-        await writable.close();
+
+        const pdfWidth = 210;
+        const pdfHeight = 297;
+        const nodeWidth = node.offsetWidth;
+        const nodeHeight = node.offsetHeight;
+        const renderedHeight = (nodeHeight * pdfWidth) / nodeWidth;
+
+        if (renderedHeight <= pdfHeight * 1.1) {
+          pdf.addImage(dataUrl, 'JPEG', 0, 0, pdfWidth, Math.min(renderedHeight, pdfHeight), undefined, 'FAST');
+        } else {
+          pdf.addImage(dataUrl, 'JPEG', 0, 0, pdfWidth, renderedHeight, undefined, 'FAST');
+        }
+
+        const pdfBlob = pdf.output('blob');
+        const filename = `annotated-doc-${document.hn}.pdf`;
+
+        if (window.showSaveFilePicker) {
+          try {
+            const handle = await window.showSaveFilePicker({
+              suggestedName: filename,
+              types: [{
+                description: 'PDF Document',
+                accept: { 'application/pdf': ['.pdf'] }
+              }]
+            });
+            const writable = await handle.createWritable();
+            await writable.write(pdfBlob);
+            await writable.close();
+          } catch (pickerErr) {
+            if (pickerErr.name === 'AbortError') {
+              setIsExporting(false);
+              return;
+            }
+            saveAs(pdfBlob, filename);
+          }
+        } else {
+          saveAs(pdfBlob, filename);
+        }
+
+        setToastMessage('บันทึกเป็นไฟล์ PDF สำเร็จ!');
       } else {
-        const dataUrl = await toJpeg(node, exportOptions);
         const response = await fetch(dataUrl);
         const blob = await response.blob();
-        saveAs(blob, `annotated-doc-${document.hn}.jpg`);
+        const filename = `annotated-doc-${document.hn}.jpg`;
+
+        if (window.showSaveFilePicker) {
+          try {
+            const handle = await window.showSaveFilePicker({
+              suggestedName: filename,
+              types: [{
+                description: 'JPEG Image',
+                accept: { 'image/jpeg': ['.jpg', '.jpeg'] }
+              }]
+            });
+            const writable = await handle.createWritable();
+            await writable.write(blob);
+            await writable.close();
+          } catch (pickerErr) {
+            if (pickerErr.name === 'AbortError') {
+              setIsExporting(false);
+              return;
+            }
+            saveAs(blob, filename);
+          }
+        } else {
+          saveAs(blob, filename);
+        }
+
+        setToastMessage('บันทึกเป็นไฟล์ JPEG สำเร็จ!');
       }
-      
-      setToastMessage('บันทึกเป็นไฟล์ JPEG สำเร็จ!');
-      
+
       // Update status in mock service
-      await onSaveSignature({ 
-        documentId: document.id,
-        status: 'COMPLETED'
-      });
-      
+      if (onSaveSignature) {
+        await onSaveSignature({ 
+          documentId: document.id,
+          status: 'COMPLETED'
+        });
+      }
+
+      setIsSaveModalOpen(false);
       setTimeout(() => setToastMessage(null), 4000);
     } catch (err) {
+      console.error(err);
       if (err.name !== 'AbortError') {
-        setErrorToast('เกิดข้อผิดพลาดในการบันทึกรูปภาพ');
+        setErrorToast('เกิดข้อผิดพลาดในการบันทึกเอกสาร');
         setTimeout(() => setErrorToast(null), 4000);
       }
     } finally {
@@ -170,30 +241,56 @@ export default function ImageDrawingDetail({ document, onBack, onSaveSignature }
 
       {/* Top Action Bar */}
       <div className="print:hidden bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={onBack}
-            className="inline-flex items-center px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 font-medium text-sm transition cursor-pointer"
+            className="inline-flex items-center px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 font-medium text-sm transition cursor-pointer shadow-2xs"
           >
-            <ArrowLeft className="w-4 h-4 mr-2" />
+            <ArrowLeft className="w-4 h-4 mr-2 text-slate-500" />
             กลับไปหน้ารายการเอกสาร
           </button>
           
           <button
             onClick={clearCanvas}
-            className="inline-flex items-center px-4 py-2.5 rounded-xl border border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100 font-medium text-sm transition cursor-pointer"
+            className="inline-flex items-center px-3.5 py-2.5 rounded-xl border border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100 font-medium text-sm transition cursor-pointer shadow-2xs"
           >
-            <Eraser className="w-4 h-4 mr-2" />
+            <Eraser className="w-4 h-4 mr-1.5" />
             ล้างภาพวาด
           </button>
 
+          {/* Primary Save Button */}
           <button
-            onClick={handleSaveJpeg}
+            onClick={() => setIsSaveModalOpen(true)}
             disabled={isExporting}
-            className="inline-flex items-center px-4 py-2.5 rounded-xl border border-blue-200 text-blue-700 bg-blue-50 hover:bg-blue-100 font-medium text-sm transition cursor-pointer"
+            className="inline-flex items-center px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm transition cursor-pointer shadow-md shadow-blue-500/20 active:scale-95 disabled:opacity-50"
+            title="บันทึกเอกสารและเลือกรูปแบบไฟล์ (PDF หรือ JPEG)"
           >
-            <Download className="w-4 h-4 mr-2" />
-            {isExporting ? 'กำลังบันทึก...' : 'บันทึกและเสร็จสิ้น'}
+            <Save className="w-4 h-4 mr-2" />
+            บันทึกเอกสาร (Save)
+          </button>
+
+          <div className="h-6 w-px bg-slate-200 mx-1 hidden sm:block" />
+
+          {/* ปุ่มด่วน: บันทึกเป็น PDF */}
+          <button
+            onClick={() => handleExportDocument('PDF')}
+            disabled={isExporting}
+            className="inline-flex items-center px-3.5 py-2.5 rounded-xl border border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100 font-semibold text-sm transition cursor-pointer shadow-2xs active:scale-95 disabled:opacity-50"
+            title="กดบันทึกเป็นไฟล์ PDF"
+          >
+            <FileText className="w-4 h-4 mr-1.5 text-rose-600" />
+            บันทึกเป็น PDF
+          </button>
+
+          {/* ปุ่มด่วน: บันทึกเป็น JPEG */}
+          <button
+            onClick={() => handleExportDocument('JPEG')}
+            disabled={isExporting}
+            className="inline-flex items-center px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-700 bg-slate-50 hover:bg-slate-100 font-semibold text-sm transition cursor-pointer shadow-2xs active:scale-95 disabled:opacity-50"
+            title="กดบันทึกเป็นไฟล์ JPEG"
+          >
+            <Image className="w-4 h-4 mr-1.5 text-blue-600" />
+            บันทึกเป็น JPEG
           </button>
         </div>
         
@@ -228,6 +325,15 @@ export default function ImageDrawingDetail({ document, onBack, onSaveSignature }
           className="absolute top-0 left-0 w-full h-full z-10 touch-none"
         />
       </div>
+
+      {/* Save / Export Modal (PDF / JPEG + Save Button) */}
+      <SaveExportModal
+        isOpen={isSaveModalOpen}
+        onClose={() => setIsSaveModalOpen(false)}
+        onConfirmSave={({ format }) => handleExportDocument(format)}
+        document={document}
+        isSaving={isExporting}
+      />
     </div>
   );
 }
