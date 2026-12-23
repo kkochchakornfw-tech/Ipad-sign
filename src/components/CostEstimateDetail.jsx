@@ -142,12 +142,14 @@ export default function CostEstimateDetail({
   // ฟังก์ชันบันทึกข้อมูลและลายเซ็นทั้งหมดเข้าสู่ระบบ iMed เมื่อผู้ใช้กดปุ่ม Save
   const commitSaveToSystem = async (overrideStatus = null) => {
     setIsSubmittingSave(true);
+    setErrorToast(null);
     try {
       const hasAnySig = signatures && Object.keys(signatures).length > 0;
       const finalStatus = overrideStatus || (hasAnySig ? 'SIGNED' : document.status);
 
+      let savedDoc = null;
       if (onUpdateDocument) {
-        await onUpdateDocument(document.id, {
+        savedDoc = await onUpdateDocument(document.id, {
           note,
           depositAmount,
           struckExclusions,
@@ -159,13 +161,15 @@ export default function CostEstimateDetail({
         });
       }
       setHasUnsavedChanges(false);
-      setToastMessage('บันทึกข้อมูลเอกสารและลายเซ็นลงระบบเรียบร้อยแล้ว!');
+      setToastMessage(hasAnySig && savedDoc?.outboxPdf
+        ? 'บันทึกลายเซ็นและสร้าง PDF ลง Outbox เรียบร้อยแล้ว!'
+        : 'บันทึกข้อมูลเอกสารและลายเซ็นลงระบบเรียบร้อยแล้ว!');
       setTimeout(() => setToastMessage(null), 4000);
       return true;
     } catch (err) {
       console.error(err);
-      setErrorToast('เกิดข้อผิดพลาดในการบันทึกข้อมูลลงระบบ');
-      setTimeout(() => setErrorToast(null), 4000);
+      setErrorToast(err.message || 'เกิดข้อผิดพลาดในการบันทึกข้อมูลลงระบบ');
+      setTimeout(() => setErrorToast(null), 8000);
       return false;
     } finally {
       setIsSubmittingSave(false);
@@ -443,6 +447,13 @@ export default function CostEstimateDetail({
           )}
         </div>
       </div>
+
+      {document.costItemsWarning && (
+        <div role="alert" className="print:hidden bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl p-4 flex items-start gap-3 text-sm font-semibold">
+          <AlertCircle className="w-5 h-5 shrink-0 text-amber-600" />
+          <span>{document.costItemsWarning}</span>
+        </div>
+      )}
 
       {/* PDF-like Formal Document Container (A4 Paper Aesthetic) */}
       <div 

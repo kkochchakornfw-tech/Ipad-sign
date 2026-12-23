@@ -9,6 +9,7 @@ import {
   fetchDocumentById, 
   submitDocumentSignature, 
   updateDocumentData,
+  uploadPdfDocument,
   confirmEDSCareArchived,
   resetMockData 
 } from './services/imedService';
@@ -95,6 +96,21 @@ export default function App() {
     );
     showToast('ยืนยันนำเข้า EDSCare สำเร็จ! เปลี่ยนสถานะเป็นสีเขียว (EDSCARE_ARCHIVED)');
     return res.document;
+  };
+
+  // Upload iMed PDFs one at a time; one bad file does not stop the rest
+  const handleUploadPdfs = async (files) => {
+    const results = [];
+    for (const file of files) {
+      try {
+        const { duplicate, document } = await uploadPdfDocument(file);
+        results.push({ name: file.name, ok: true, duplicate, document });
+      } catch (err) {
+        results.push({ name: file.name, ok: false, message: err.message });
+      }
+    }
+    if (results.some((r) => r.ok)) await loadDocuments();
+    return results;
   };
 
   // Reset Mock Data handler
@@ -184,6 +200,7 @@ export default function App() {
               documents={documents}
               onSelectDocument={handleSelectDocument}
               onConfirmEDSCare={handleConfirmEDSCare}
+              onUploadPdfs={handleUploadPdfs}
               loading={loading}
             />
           )}

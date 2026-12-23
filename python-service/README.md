@@ -23,6 +23,11 @@ python-service/
 
 ## 🚀 วิธีการทดสอบและรันระบบ
 
+### 0. ติดตั้งแพ็กเกจ (ครั้งแรกครั้งเดียว)
+```bash
+python -m pip install -r python-service/requirements.txt
+```
+
 ### 1. สร้างไฟล์ PDF ตัวอย่างจาก iMed เข้าสู่โฟลเดอร์ `inbox/`
 ```bash
 python python-service/generate_sample_imed_pdf.py
@@ -47,6 +52,7 @@ python python-service/ingestion_service.py --serve
 ```
 เปิดใช้งาน REST API บนพอร์ต `8000`:
 - `GET /api/documents`: ดึงรายการเอกสารทั้งหมด
+- `POST /api/documents/upload`: อัปโหลด PDF จาก iMed (ส่งไฟล์เป็น raw body, สูงสุด 20 MB) ใช้โดยปุ่ม "อัปโหลด PDF จาก iMed" บนหน้าเว็บ
 - `GET /api/documents/{id}`: ดึงรายละเอียดเอกสาร
 - `POST /api/scan`: สั่งสแกน inbox ทันที
 - `GET /api/health`: ตรวจสอบสถานะการทำงาน

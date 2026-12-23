@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   Search, 
   Filter, 
@@ -19,10 +19,12 @@ import {
   X,
   CalendarDays,
   FolderCheck,
-  RefreshCw
+  RefreshCw,
+  Upload,
+  Loader2
 } from 'lucide-react';
 
-export default function DocumentList({ documents, onSelectDocument, onConfirmEDSCare, loading }) {
+export default function DocumentList({ documents, onSelectDocument, onConfirmEDSCare, onUploadPdfs, loading }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL'); // ALL | PENDING | SIGNED | EDSCARE_ARCHIVED
   const [dateFilter, setDateFilter] = useState('TODAY'); // TODAY | YESTERDAY | LAST_7_DAYS | CUSTOM | ALL
@@ -33,6 +35,33 @@ export default function DocumentList({ documents, onSelectDocument, onConfirmEDS
   const [archivingDoc, setArchivingDoc] = useState(null);
   const [staffName, setStaffName] = useState('พว. สุภาพร ชัยเจริญ (เวชระเบียน)');
   const [isSubmittingArchive, setIsSubmittingArchive] = useState(false);
+
+  // PDF upload
+  const fileInputRef = useRef(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadResults, setUploadResults] = useState([]);
+
+  const handleFilesSelected = async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = ''; // allow picking the same file again
+    if (files.length === 0) return;
+
+    setIsUploading(true);
+    setUploadResults([]);
+    try {
+      const results = await onUploadPdfs(files);
+      setUploadResults(results);
+      const accepted = results.filter((r) => r.ok);
+      if (accepted.length > 0) {
+        // Clear filters that could hide the uploaded documents
+        setStatusFilter('ALL');
+        setSearchTerm('');
+        setDateFilter(accepted.some((r) => r.duplicate) ? 'ALL' : 'TODAY');
+      }
+    } finally {
+      setIsUploading(false);
+    }
+  };
 
   // Time boundaries with real-time clock (updates every 15s)
   const [currentTime, setCurrentTime] = useState(new Date());
@@ -142,6 +171,65 @@ export default function DocumentList({ documents, onSelectDocument, onConfirmEDS
 
   return (
     <div className="space-y-6">
+      {/* PDF upload */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold text-slate-900">รายการเอกสาร</h2>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            multiple
+            onChange={handleFilesSelected}
+            className="hidden"
+            aria-label="เลือกไฟล์ PDF จาก iMed"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isUploading}
+            className="inline-flex items-center justify-center px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:opacity-60 disabled:cursor-wait text-white font-semibold text-sm shadow-xs transition cursor-pointer"
+          >
+            {isUploading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Upload className="w-4 h-4 mr-2" />}
+            {isUploading ? 'กำลังอัปโหลด...' : 'อัปโหลด PDF จาก iMed'}
+          </button>
+        </div>
+
+        {uploadResults.length > 0 && (
+          <div role="status" className="bg-white border border-slate-200 rounded-2xl p-4 flex items-start justify-between gap-3">
+            <ul className="space-y-2 text-sm min-w-0">
+              {uploadResults.map((r, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  {r.ok
+                    ? <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0 text-emerald-600" />
+                    : <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-rose-600" />}
+                  <span className="min-w-0 break-words">
+                    <span className="font-semibold text-slate-800">{r.name}</span>
+                    <span className={r.ok ? 'text-slate-600' : 'text-rose-700'}>
+                      {' - '}
+                      {r.ok
+                        ? `${r.duplicate ? 'มีในระบบอยู่แล้ว' : 'อัปโหลดแล้ว'} (HN ${r.document.hn}, ${r.document.patientName})`
+                        : r.message}
+                    </span>
+                    {r.ok && r.document.costItemsWarning && (
+                      <span className="block text-amber-800">{r.document.costItemsWarning}</span>
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              onClick={() => setUploadResults([])}
+              aria-label="ปิดผลการอัปโหลด"
+              className="p-2 -m-1 shrink-0 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
       {/* ======================================================== */}
       {/* 1. ALERT BANNERS (Section 3.3 in INTEGRATION_PLAN)       */}
       {/* ======================================================== */}
@@ -522,7 +610,7 @@ export default function DocumentList({ documents, onSelectDocument, onConfirmEDS
 
             // Check if this doc is signed > 2 hours
             const signedTime = doc.isoSignedAt ? new Date(doc.isoSignedAt) : null;
-            const isOver2Hours = isSigned && signedTime && ((now - signedTime) / (1000 * 60 * 60) >= 2);
+            const isOver2Hours = isSigned && signedTime && ((currentTime - signedTime) / (1000 * 60 * 60) >= 2);
 
             return (
               <div

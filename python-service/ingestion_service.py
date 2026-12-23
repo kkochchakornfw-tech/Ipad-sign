@@ -14,6 +14,7 @@ import json
 import time
 import datetime
 import hashlib
+import threading
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 import pymupdf  # PyMuPDF
@@ -32,6 +33,9 @@ OUTBOX_DIR = SHARED_DIR / "outbox"
 ARCHIVED_DIR = SHARED_DIR / "archived"
 PROCESSED_DIR = SHARED_DIR / "processed"
 DB_FILE = SHARED_DIR / "documents.json"
+
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+_upload_lock = threading.Lock()
 
 for d in [INBOX_DIR, OUTBOX_DIR, ARCHIVED_DIR, PROCESSED_DIR]:
     d.mkdir(parents=True, exist_ok=True)
@@ -87,6 +91,11 @@ def parse_imed_pdf(pdf_path: Path) -> Optional[Dict[str, Any]]:
     # Data Validation & Security Check
     is_valid = bool(hn_match and vn_match and name_match and total_match)
     status = "PENDING" if is_valid else "NEEDS_REVIEW"
+    missing_fields = [
+        label for label, match in [
+            ("HN", hn_match), ("VN", vn_match), ("ชื่อผู้ป่วย", name_match), ("ยอดรวม", total_match)
+        ] if not match
+    ]
 
     hn = sanitize_filename(hn_match.group(1).strip()) if hn_match else f"TEMP-{pdf_path.stem}"
     vn = sanitize_filename(vn_match.group(1).strip()) if vn_match else "067-26-UNKNOWN"
@@ -115,7 +124,7 @@ def parse_imed_pdf(pdf_path: Path) -> Optional[Dict[str, Any]]:
     i = 0
     while i < len(lines):
         line = lines[i]
-        if re.match(r"^[0-9]+\.[0-9]+(?:\([0-9]+\))?$", line):
+        if re.match(r"^[0-9]+(?:\.[0-9]+)+(?:\([0-9]+\))?$", line):
             code = line
             desc = lines[i+1] if i+1 < len(lines) else ""
             amt_str = lines[i+2] if i+2 < len(lines) else "0"
@@ -131,6 +140,17 @@ def parse_imed_pdf(pdf_path: Path) -> Optional[Dict[str, Any]]:
             except ValueError:
                 pass
         i += 1
+
+    # Catch any line the parser missed: the items must add up to the printed total
+    items_sum = sum(item["amount"] for item in cost_items)
+    cost_items_warning = None
+    if not cost_items:
+        cost_items_warning = "อ่านรายการค่าใช้จ่ายจาก PDF ไม่ได้ แสดงเฉพาะยอดรวม กรุณาตรวจสอบกับเอกสารต้นฉบับก่อนเซ็น"
+    elif abs(items_sum - total_amount) >= 0.01:
+        cost_items_warning = (
+            f"รายการค่าใช้จ่ายรวมได้ {items_sum:,.2f} บาท แต่ยอดรวมในเอกสารคือ {total_amount:,.2f} บาท "
+            "กรุณาตรวจสอบกับเอกสารต้นฉบับก่อนเซ็น"
+        )
 
     now = datetime.datetime.now()
     file_hash = calculate_file_hash(pdf_path)
@@ -155,6 +175,7 @@ def parse_imed_pdf(pdf_path: Path) -> Optional[Dict[str, Any]]:
         "createdDate": now.strftime("%Y-%m-%d %H:%M"),
         "isoCreatedAt": now.isoformat(),
         "status": status,
+        "missingFields": missing_fields,
         "urgency": "NORMAL",
         "formCode": "M/R-ADM-001.1 Rev.0 (26/02/2026)",
         "summary": f"ใบประเมินค่าใช้จ่าย {procedure} (นำเข้าผ่าน PyMuPDF Service)",
@@ -162,6 +183,7 @@ def parse_imed_pdf(pdf_path: Path) -> Optional[Dict[str, Any]]:
         "costItems": cost_items if cost_items else [
             {"simCode": "1.1", "description": "ค่ารักษาและหัตถการทางการแพทย์", "amount": total_amount}
         ],
+        "costItemsWarning": cost_items_warning,
         "totalAmount": total_amount,
         "depositPercent": 80,
         "depositAmount": deposit_amount,
@@ -193,6 +215,98 @@ def load_database() -> List[Dict[str, Any]]:
 def save_database(docs: List[Dict[str, Any]]):
     with open(DB_FILE, "w", encoding="utf-8") as f:
         json.dump(docs, f, ensure_ascii=False, indent=2)
+
+
+def stamp_to_outbox(target: Dict[str, Any]) -> bool:
+    """
+    Stamps the document's signatures onto its original PDF and writes it to the outbox.
+    On success records outboxPdf and isoSignedAt on the document.
+    """
+    source_name = target.get("sourcePdf") or ""
+    input_pdf = next(
+        (d / source_name for d in (PROCESSED_DIR, INBOX_DIR) if source_name and (d / source_name).is_file()),
+        None
+    )
+    if input_pdf is None:
+        print(f"[ERROR] Source PDF not found for {target.get('id')}")
+        return False
+
+    # Hash prefix keeps two estimates of the same visit from overwriting each other
+    parts = [target["hn"], target["vn"], (target.get("fileHash") or "")[:12] or target["id"]]
+    output_filename = f"cost-estimate-{'-'.join(sanitize_filename(str(p)) for p in parts)}.pdf"
+    try:
+        if not stamp_signed_pdf(input_pdf, OUTBOX_DIR / output_filename, target):
+            return False
+    except Exception as e:
+        print(f"[ERROR] Stamping failed for {target.get('id')}: {e}")
+        return False
+
+    target["outboxPdf"] = output_filename
+    target["isoSignedAt"] = datetime.datetime.now().isoformat()
+    return True
+
+
+class UploadRejected(Exception):
+    """Uploaded file cannot be accepted. The message is shown to the user."""
+
+
+def ingest_uploaded_pdf(data: bytes) -> Dict[str, Any]:
+    """
+    Validates and ingests one PDF uploaded from the web page.
+    Unlike the inbox flow, a PDF missing mandatory fields is rejected so the user
+    can pick the right file immediately instead of signing an incomplete record.
+    """
+    if not data.startswith(b"%PDF-"):
+        raise UploadRejected("ไฟล์นี้ไม่ใช่ PDF")
+
+    try:
+        with pymupdf.open(stream=data, filetype="pdf") as doc:
+            if doc.needs_pass:
+                raise UploadRejected("ไฟล์ PDF นี้ติดรหัสผ่าน กรุณา Print to PDF จาก iMed ใหม่")
+            if not any(page.get_text().strip() for page in doc):
+                raise UploadRejected("ไฟล์นี้เป็นภาพสแกน ไม่มีข้อความให้อ่าน กรุณาใช้ไฟล์ Print to PDF จาก iMed")
+    except UploadRejected:
+        raise
+    except Exception as e:
+        print(f"[WARN] Unreadable upload: {e}")
+        raise UploadRejected("เปิดไฟล์ PDF ไม่ได้ ไฟล์อาจเสียหาย")
+
+    file_hash = hashlib.sha256(data).hexdigest().upper()
+
+    with _upload_lock:
+        docs = load_database()
+        for d in docs:
+            if d.get("fileHash") == file_hash:
+                # Unsigned records are re-read, so parser fixes reach documents ingested earlier
+                source = PROCESSED_DIR / (d.get("sourcePdf") or "")
+                if d.get("status") == "PENDING" and not d.get("signatures") and source.is_file():
+                    fresh = parse_imed_pdf(source)
+                    if fresh:
+                        d["costItems"] = fresh["costItems"]
+                        d["costItemsWarning"] = fresh["costItemsWarning"]
+                        save_database(docs)
+                return {"duplicate": True, "document": d}
+
+        # Server-generated name: the client filename is never used as a path
+        pdf_path = PROCESSED_DIR / f"upload-{file_hash[:16]}.pdf"
+        pdf_path.write_bytes(data)
+        saved = False
+        try:
+            parsed = parse_imed_pdf(pdf_path)
+            if not parsed:
+                raise UploadRejected("อ่านข้อมูลจากไฟล์ PDF ไม่ได้")
+            if parsed["missingFields"]:
+                raise UploadRejected(
+                    f"ไม่พบ {', '.join(parsed['missingFields'])} ในไฟล์ กรุณาตรวจสอบว่าเป็นใบประเมินค่ารักษาจาก iMed"
+                )
+            docs.insert(0, parsed)
+            save_database(docs)
+            saved = True
+        finally:
+            if not saved:
+                pdf_path.unlink(missing_ok=True)
+
+    return {"duplicate": False, "document": parsed}
 
 
 def scan_and_ingest_inbox() -> int:
@@ -260,7 +374,8 @@ def scan_and_ingest_inbox() -> int:
 
 # FastAPI application for iPad Station & Web Console
 try:
-    from fastapi import FastAPI, HTTPException, Body
+    from fastapi import FastAPI, HTTPException, Body, Request
+    from fastapi.concurrency import run_in_threadpool
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import FileResponse
     from pydantic import BaseModel
@@ -293,6 +408,19 @@ try:
     def get_documents():
         return load_database()
 
+    @app.post("/api/documents/upload")
+    async def upload_document(request: Request):
+        """Receives one PDF as the raw request body (Content-Type: application/pdf)."""
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="ไฟล์ใหญ่เกิน 20 MB")
+        try:
+            return await run_in_threadpool(ingest_uploaded_pdf, bytes(data))
+        except UploadRejected as e:
+            raise HTTPException(status_code=422, detail=str(e))
+
     @app.get("/api/documents/{doc_id}")
     def get_document(doc_id: str):
         docs = load_database()
@@ -317,6 +445,15 @@ try:
         for field in ["note", "depositAmount", "struckExclusions", "signatures", "signature", "status", "agree1", "agree2"]:
             if field in updates:
                 target[field] = updates[field]
+
+        # Saving signatures also produces the signed PDF. If that fails nothing is saved,
+        # so a document can never show as SIGNED without a PDF waiting for EDSCare.
+        if target.get("status") == "SIGNED" and updates.get("signatures"):
+            if not stamp_to_outbox(target):
+                raise HTTPException(
+                    status_code=500,
+                    detail="สร้าง PDF ที่เซ็นแล้วไม่สำเร็จ จึงยังไม่ได้บันทึก หากเปิดไฟล์ PDF นี้อยู่ให้ปิดก่อนแล้วลองใหม่"
+                )
 
         save_database(docs)
         return {"status": "success", "document": target}
@@ -345,25 +482,13 @@ try:
         target["status"] = "SIGNED"
         target["isoSignedAt"] = datetime.datetime.now().isoformat()
 
-        # Locate original PDF in processed or inbox
-        source_name = target.get("sourcePdf", "")
-        input_pdf = PROCESSED_DIR / source_name
-        if not input_pdf.exists():
-            input_pdf = INBOX_DIR / source_name
-
-        output_filename = f"cost-estimate-{sanitize_filename(target['hn'])}-{sanitize_filename(target['vn'])}.pdf"
-        output_pdf = OUTBOX_DIR / output_filename
-
-        success = False
-        if input_pdf.exists():
-            success = stamp_signed_pdf(input_pdf, output_pdf, target)
-            target["outboxPdf"] = output_filename
+        success = stamp_to_outbox(target)
 
         save_database(docs)
         return {
             "status": "success",
             "pdfStamped": success,
-            "outboxPath": str(output_pdf) if success else None,
+            "outboxPath": str(OUTBOX_DIR / target["outboxPdf"]) if success else None,
             "document": target
         }
 

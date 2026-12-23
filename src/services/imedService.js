@@ -73,6 +73,35 @@ export async function fetchDocumentList(options = {}) {
   return filterDocuments(list, options);
 }
 
+/**
+ * อัปโหลดไฟล์ PDF จาก iMed เข้าระบบ (ต้องเปิด Python service อยู่ ไม่มี fallback แบบ local)
+ */
+export async function uploadPdfDocument(file) {
+  if (file.size > 20 * 1024 * 1024) {
+    throw new Error('ไฟล์ใหญ่เกิน 20 MB');
+  }
+  if (!(await checkBackendAlive())) {
+    throw new Error('เชื่อมต่อระบบอ่าน PDF ไม่ได้ กรุณาเปิด Python service แล้วลองใหม่');
+  }
+
+  let res;
+  try {
+    res = await fetch(`${API_BASE_URL}/documents/upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/pdf' },
+      body: file
+    });
+  } catch {
+    throw new Error('ส่งไฟล์ไม่สำเร็จ กรุณาตรวจสอบเครือข่ายแล้วลองใหม่');
+  }
+
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.document) {
+    throw new Error(typeof data?.detail === 'string' ? data.detail : 'อัปโหลดไม่สำเร็จ กรุณาลองใหม่');
+  }
+  return data;
+}
+
 function filterDocuments(list, options = {}) {
   const { search, status, category, dateFilter = 'TODAY', customStartDate, customEndDate } = options;
 
@@ -331,6 +360,7 @@ export async function confirmEDSCareArchived(documentId, staffName = 'พว. �
  */
 export async function updateDocumentData(documentId, updates) {
   const isBackendUp = await checkBackendAlive();
+  let backendError = null;
 
   if (isBackendUp) {
     try {
@@ -353,9 +383,15 @@ export async function updateDocumentData(documentId, updates) {
           document: data.document
         };
       }
+      // 404 = เอกสารนี้มีเฉพาะในเครื่อง ให้บันทึกแบบ local ต่อ ส่วน error อื่นต้องแจ้งผู้ใช้
+      if (res.status !== 404) {
+        const data = await res.json().catch(() => null);
+        backendError = typeof data?.detail === 'string' ? data.detail : 'บันทึกข้อมูลลงระบบไม่สำเร็จ กรุณาลองใหม่';
+      }
     } catch (err) {
       console.warn('Backend update failed:', err);
     }
+    if (backendError) throw new Error(backendError);
   }
 
   // Local update
